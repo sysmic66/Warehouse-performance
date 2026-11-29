@@ -1129,7 +1129,16 @@ function renderShiftHistory() {
         actionsHeading.classList.toggle("hidden", !adminUnlocked);
     }
 
-    const sortedHistory = [...shiftHistoryEntries].sort((a, b) =>
+    const range = getDateRange();
+
+const sortedHistory = (range
+    ? shiftHistoryEntries.filter(e =>
+        e.date >= range.start && e.date <= range.end
+    )
+    : []
+).sort((a, b) =>
+    String(b.date || "").localeCompare(String(a.date || ""))
+);
         String(b.date || "").localeCompare(String(a.date || ""))
     );
 
