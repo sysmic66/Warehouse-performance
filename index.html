@@ -238,6 +238,7 @@ Sign Out
     <button type="button" onclick="showAppTab('admin')">Admin</button>
     <button type="button" onclick="showAppTab('forecast')">Shift Forecast</button>
     <button type="button" onclick="showAppTab('history')">Shift History</button>
+    <button type="button" onclick="showAppTab('vegHistory')">Veg History</button>
 
 </div>
   <div style="text-align:right;margin-bottom:15px;">
@@ -316,7 +317,11 @@ Sign Out
     <button class="success" id="saveVegButton" onclick="saveVegShift()">Save Veg Shift</button>
     <button class="secondary hidden" id="cancelVegEditButton" onclick="cancelVegEdit()">Cancel Edit</button>
 
+    <div class="section">
+    <h2>Veg History</h2>
+
     <h3>Daily Veg History</h3>
+
     <div id="vegBusiestDay" class="stat">
         Busiest day by weight
         <strong>-</strong>
@@ -342,7 +347,7 @@ Sign Out
             </tbody>
         </table>
     </div>
-</div>
+    </div>
 <div class="section freezer-section">
     <h2>Freezer Site Route Loading Timer</h2>
 
@@ -3789,6 +3794,9 @@ forecast: [
       history: [
     "Shift History",
     "Report Period"
+],
+vegHistory: [
+    "Veg History"
 ],
     };
 
