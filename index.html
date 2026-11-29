@@ -167,6 +167,15 @@ th { background: #183153; color: white; }
     background: #2563eb;
     color: white;
 }
+  .veg-section {
+    background: #e4f2df;
+    border: 1px solid #c8dfc0;
+}
+
+.veg-section h2,
+.veg-section h3 {
+    color: #28543a;
+}
   .freezer-section {
     background: #397DB5;
     color: white;
@@ -268,7 +277,72 @@ Sign Out
 
 <button onclick="addPicker()">Add Picker Record</button>
 </div>
+<div class="section veg-section">
+    <h2>Veg Shift</h2>
+    <p class="small">Record who worked in Veg, their start and finish times, and the total weight handled.</p>
 
+    <label>Shift Date</label>
+    <input type="date" id="vegDate">
+
+    <div class="loading-grid">
+        <div class="loading-box">
+            <h3>Staff Member 1</h3>
+            <label>Name</label>
+            <select id="vegStaff1">
+                <option value="">Select a staff member</option>
+            </select>
+            <label>Start Time</label>
+            <input type="time" id="vegStart1">
+            <label>Finish Time</label>
+            <input type="time" id="vegFinish1">
+        </div>
+
+        <div class="loading-box">
+            <h3>Staff Member 2 (optional)</h3>
+            <label>Name</label>
+            <select id="vegStaff2">
+                <option value="">Select a staff member</option>
+            </select>
+            <label>Start Time</label>
+            <input type="time" id="vegStart2">
+            <label>Finish Time</label>
+            <input type="time" id="vegFinish2">
+        </div>
+    </div>
+
+    <label>Total Veg Weight (kg)</label>
+    <input type="number" id="vegWeight" min="0.01" step="0.01" placeholder="Enter total weight in kg">
+
+    <button class="success" id="saveVegButton" onclick="saveVegShift()">Save Veg Shift</button>
+    <button class="secondary hidden" id="cancelVegEditButton" onclick="cancelVegEdit()">Cancel Edit</button>
+
+    <h3>Daily Veg History</h3>
+    <div id="vegBusiestDay" class="stat">
+        Busiest day by weight
+        <strong>-</strong>
+    </div>
+
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Date</th>
+                    <th>Staff Member 1</th>
+                    <th>Start</th>
+                    <th>Finish</th>
+                    <th>Staff Member 2</th>
+                    <th>Start</th>
+                    <th>Finish</th>
+                    <th>Total Weight (kg)</th>
+                    <th id="vegActionsHeading" class="hidden">Actions</th>
+                </tr>
+            </thead>
+            <tbody id="vegShiftResults">
+                <tr><td colspan="9">Loading Veg records...</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
 <div class="section freezer-section">
     <h2>Freezer Site Route Loading Timer</h2>
 
@@ -876,6 +950,9 @@ let pickerUnsubscribe = null;
   let routeLoadingUnsubscribe = null;
     let activeRouteTimerUnsubscribe = null;
   let shiftHistoryEntries = [];
+    let vegShiftEntries = [];
+let vegShiftUnsubscribe = null;
+let editingVegShiftId = null;
 let shiftHistoryUnsubscribe = null;
 
 async function startLoadingSync() {
@@ -995,6 +1072,42 @@ async function startShiftHistorySync() {
 
     }
 }
+    // FIRESTORE VEG SHIFT SYNC
+
+function startVegShiftSync() {
+
+    if (vegShiftUnsubscribe) {
+        vegShiftUnsubscribe();
+        vegShiftUnsubscribe = null;
+    }
+
+    vegShiftUnsubscribe = db.collection("vegShiftEntries")
+        .onSnapshot(snapshot => {
+
+            vegShiftEntries = snapshot.docs.map(doc => ({
+                ...doc.data(),
+                id: doc.id
+            }));
+
+            renderVegShiftHistory();
+
+        }, error => {
+
+            console.error("Veg Shift sync error:", error);
+
+            const tbody = document.getElementById("vegShiftResults");
+
+            if (tbody) {
+                tbody.innerHTML = `
+                    <tr>
+                        <td colspan="9">
+                            Firebase error: ${error.message}
+                        </td>
+                    </tr>
+                `;
+            }
+        });
+}
               
 
   // RENDER SHIFT HISTORY
@@ -1085,7 +1198,256 @@ function renderShiftHistory() {
         tbody.appendChild(row);
     });
 }
+function renderVegShiftHistory() {
+    const tbody = document.getElementById("vegShiftResults");
+    const actionsHeading = document.getElementById("vegActionsHeading");
+    const busiestDay = document.getElementById("vegBusiestDay");
 
+    if (!tbody) return;
+
+    if (actionsHeading) {
+        actionsHeading.classList.toggle("hidden", !adminUnlocked);
+    }
+
+    const sortedEntries = [...vegShiftEntries].sort((a, b) =>
+        String(b.date || "").localeCompare(String(a.date || ""))
+    );
+
+    tbody.innerHTML = "";
+
+    if (sortedEntries.length === 0) {
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="${adminUnlocked ? 9 : 8}">
+                    No Veg Shift records recorded.
+                </td>
+            </tr>
+        `;
+
+        if (busiestDay) {
+            busiestDay.textContent = "Busiest day by weight: -";
+        }
+
+        return;
+    }
+
+    const busiest = [...sortedEntries].sort((a, b) =>
+        Number(b.weight || 0) - Number(a.weight || 0)
+    )[0];
+
+    if (busiestDay) {
+        busiestDay.textContent =
+            `Busiest day by weight: ${busiest.date || ""} — ${Number(busiest.weight || 0).toLocaleString()} kg`;
+    }
+
+    sortedEntries.forEach(entry => {
+        const row = document.createElement("tr");
+
+        let displayDate = entry.date || "";
+
+        if (entry.date) {
+            const parts = entry.date.split("-");
+
+            if (parts.length === 3) {
+                const date = new Date(
+                    Number(parts[0]),
+                    Number(parts[1]) - 1,
+                    Number(parts[2])
+                );
+
+                const day = date.toLocaleDateString("en-GB", {
+                    weekday: "long"
+                });
+
+                displayDate = `${day} ${entry.date}`;
+            }
+        }
+
+        const values = [
+            displayDate,
+            entry.staff1 || "",
+            entry.start1 || "",
+            entry.finish1 || "",
+            entry.staff2 || "",
+            entry.start2 || "",
+            entry.finish2 || "",
+            Number(entry.weight || 0).toLocaleString()
+        ];
+
+        values.forEach(value => {
+            const cell = document.createElement("td");
+            cell.textContent = value;
+            row.appendChild(cell);
+        });
+
+        if (adminUnlocked) {
+            const actionsCell = document.createElement("td");
+
+            const editButton = document.createElement("button");
+            editButton.textContent = "Edit";
+            editButton.onclick = () => editVegShift(entry.id);
+
+            const deleteButton = document.createElement("button");
+            deleteButton.textContent = "Delete";
+            deleteButton.onclick = () => deleteVegShift(entry.id);
+
+            actionsCell.appendChild(editButton);
+            actionsCell.appendChild(deleteButton);
+            row.appendChild(actionsCell);
+        }
+
+        tbody.appendChild(row);
+    });
+}
+    function saveVegShift() {
+
+    const date = document.getElementById("vegDate").value;
+    const staff1 = document.getElementById("vegStaff1").value;
+    const start1 = document.getElementById("vegStart1").value;
+    const finish1 = document.getElementById("vegFinish1").value;
+    const staff2 = document.getElementById("vegStaff2").value;
+    const start2 = document.getElementById("vegStart2").value;
+    const finish2 = document.getElementById("vegFinish2").value;
+    const weight = Number(document.getElementById("vegWeight").value);
+
+    if (!date) {
+        alert("Please select a shift date.");
+        return;
+    }
+
+    if (!staff1 && !staff2) {
+        alert("Please select at least one staff member.");
+        return;
+    }
+
+    if (staff1 && (!staffNames.includes(staff1) || !start1 || !finish1)) {
+        alert("Please select Staff Member 1 and enter their start and finish times.");
+        return;
+    }
+
+    if (staff2 && (!staffNames.includes(staff2) || !start2 || !finish2)) {
+        alert("Please select Staff Member 2 and enter their start and finish times.");
+        return;
+    }
+
+    if (staff1 && staff2 && staff1 === staff2) {
+        alert("Please select two different staff members.");
+        return;
+    }
+
+    if (!Number.isFinite(weight) || weight <= 0) {
+        alert("Please enter a valid total Veg weight.");
+        return;
+    }
+
+    const record = {
+        date,
+        staff1,
+        start1: staff1 ? start1 : "",
+        finish1: staff1 ? finish1 : "",
+        staff2,
+        start2: staff2 ? start2 : "",
+        finish2: staff2 ? finish2 : "",
+        weight,
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    };
+
+    const saveButton = document.getElementById("saveVegButton");
+    if (saveButton) saveButton.disabled = true;
+
+    const saveRequest = editingVegShiftId
+        ? db.collection("vegShiftEntries").doc(editingVegShiftId).update(record)
+        : db.collection("vegShiftEntries").doc().set(record);
+
+    saveRequest.then(() => {
+
+        alert("Veg Shift saved successfully.");
+        cancelVegEdit();
+
+    }).catch(error => {
+
+        console.error("Veg Shift save error:", error);
+        alert("Could not save Veg Shift: " + error.message);
+
+    }).finally(() => {
+
+        if (saveButton) saveButton.disabled = false;
+
+    });
+    }
+    function editVegShift(id) {
+
+    if (!adminUnlocked) {
+        alert("Admin access required.");
+        return;
+    }
+
+    const entry = vegShiftEntries.find(item => item.id === id);
+
+    if (!entry) {
+        alert("Veg Shift record not found.");
+        return;
+    }
+
+    editingVegShiftId = id;
+
+    document.getElementById("vegDate").value = entry.date || "";
+    document.getElementById("vegStaff1").value = entry.staff1 || "";
+    document.getElementById("vegStart1").value = entry.start1 || "";
+    document.getElementById("vegFinish1").value = entry.finish1 || "";
+    document.getElementById("vegStaff2").value = entry.staff2 || "";
+    document.getElementById("vegStart2").value = entry.start2 || "";
+    document.getElementById("vegFinish2").value = entry.finish2 || "";
+    document.getElementById("vegWeight").value = entry.weight || "";
+
+    document.getElementById("saveVegButton").textContent = "Update Veg Shift";
+    document.getElementById("cancelVegEditButton").classList.remove("hidden");
+
+    document.getElementById("vegDate").scrollIntoView({
+        behavior: "smooth",
+        block: "center"
+    });
+    }
+    function cancelVegEdit() {
+
+    editingVegShiftId = null;
+
+    document.getElementById("vegDate").value = shiftDateString();
+    document.getElementById("vegStaff1").value = "";
+    document.getElementById("vegStart1").value = "";
+    document.getElementById("vegFinish1").value = "";
+    document.getElementById("vegStaff2").value = "";
+    document.getElementById("vegStart2").value = "";
+    document.getElementById("vegFinish2").value = "";
+    document.getElementById("vegWeight").value = "";
+
+    document.getElementById("saveVegButton").textContent = "Save Veg Shift";
+    document.getElementById("cancelVegEditButton").classList.add("hidden");
+    }
+    function deleteVegShift(id) {
+
+    if (!adminUnlocked) {
+        alert("Admin access required.");
+        return;
+    }
+
+    if (!confirm("Are you sure you want to delete this Veg Shift record?")) {
+        return;
+    }
+
+    db.collection("vegShiftEntries").doc(id).delete()
+        .then(() => {
+            if (editingVegShiftId === id) {
+                cancelVegEdit();
+            }
+
+            alert("Veg Shift record deleted.");
+        })
+        .catch(error => {
+            console.error("Veg Shift delete error:", error);
+            alert("Could not delete Veg Shift: " + error.message);
+        });
+    }
   // ADD SHIFT HISTORY
 
 async function addShiftHistory() {
@@ -1807,22 +2169,43 @@ if (status) {
 
 function renderPickerDropdown() {
     const dropdown = document.getElementById("pickerName");
-    if (!dropdown) return;
 
-    const selected = dropdown.value;
+    if (dropdown) {
+        const selected = dropdown.value;
 
-    dropdown.innerHTML = '<option value="">Select a picker</option>';
+        dropdown.innerHTML = '<option value="">Select a picker</option>';
 
-    staffNames.forEach(name => {
-        const option = document.createElement("option");
-        option.value = name;
-        option.textContent = name;
-        dropdown.appendChild(option);
-    });
+        staffNames.forEach(name => {
+            const option = document.createElement("option");
+            option.value = name;
+            option.textContent = name;
+            dropdown.appendChild(option);
+        });
 
-    if (staffNames.includes(selected)) {
-        dropdown.value = selected;
+        if (staffNames.includes(selected)) {
+            dropdown.value = selected;
+        }
     }
+
+    ["vegStaff1", "vegStaff2"].forEach(id => {
+        const vegDropdown = document.getElementById(id);
+        if (!vegDropdown) return;
+
+        const selected = vegDropdown.value;
+
+        vegDropdown.innerHTML = '<option value="">Select a staff member</option>';
+
+        staffNames.forEach(name => {
+            const option = document.createElement("option");
+            option.value = name;
+            option.textContent = name;
+            vegDropdown.appendChild(option);
+        });
+
+        if (staffNames.includes(selected)) {
+            vegDropdown.value = selected;
+        }
+    });
 }
 
 function renderStaff() {
@@ -1955,6 +2338,7 @@ function todayString() {
     }
 
 document.getElementById("entryDate").value = shiftDateString();
+    document.getElementById("vegDate").value = shiftDateString();
 document.getElementById("filterDate").value = shiftDateString();
 document.getElementById("loadingDate").value = shiftDateString();
     document.getElementById("frozenRouteDate").value = shiftDateString();
@@ -3348,6 +3732,8 @@ startVanDetailsSync();
         renderRouteLoading();
 renderVanDetails();
       startShiftHistorySync();
+      startVegShiftSync();
+renderVegShiftHistory();
     } else {
         adminUnlocked = false;
 
@@ -3376,8 +3762,9 @@ forecast: [
 ],
 
         picking: [
-            "Add Picker Record",
-        ],
+    "Add Picker Record",
+    "Veg Shift",
+],
 
  loading: [
     "Freezer Site Route Loading Timer",
