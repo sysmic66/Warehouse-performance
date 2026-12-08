@@ -3889,7 +3889,67 @@ vegHistory: [
         );
     });
 }
+function renderDailyStoreSplit(filtered) {
+    const tbody = document.getElementById("dailyStoreSplitResults");
+    if (!tbody) return;
 
+    const daily = {};
+
+    filtered.forEach(entry => {
+        const date = entry.date;
+        const store = entry.building || "Unassigned";
+        const units = Number(entry.units) || 0;
+
+        if (!daily[date]) {
+            daily[date] = {
+                Freezer: 0,
+                Ambient: 0,
+                Chiller: 0
+            };
+        }
+
+        if (Object.prototype.hasOwnProperty.call(daily[date], store)) {
+            daily[date][store] += units;
+        }
+    });
+
+    const dates = Object.keys(daily).sort((a, b) =>
+        b.localeCompare(a)
+    );
+
+    if (dates.length === 0) {
+        tbody.innerHTML =
+            '<tr><td colspan="5">No picking records for this period</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = dates.map(date => {
+        const row = daily[date];
+        const total = row.Freezer + row.Ambient + row.Chiller;
+
+        const d = new Date(date + "T12:00:00");
+        const dayDate = d.toLocaleDateString("en-GB", {
+            weekday: "long",
+            day: "numeric",
+            month: "short",
+            year: "numeric"
+        });
+
+        const percentage = store => total > 0
+            ? (row[store] / total * 100).toFixed(1) + "%"
+            : "0.0%";
+
+        return `
+            <tr>
+                <td>${escapeHTML(dayDate)}</td>
+                <td>${percentage("Freezer")}</td>
+                <td>${percentage("Ambient")}</td>
+                <td>${percentage("Chiller")}</td>
+                <td>${total.toLocaleString("en-GB")}</td>
+            </tr>
+        `;
+    }).join("");
+    }
 // MAIN DASHBOARD
 
 function renderEntries() {
