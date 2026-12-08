@@ -3965,9 +3965,9 @@ function renderDailyStoreSplit(filtered) {
         return `
             <tr>
                 <td>${escapeHTML(dayDate)}</td>
-                <td>${percentage("Freezer")}</td>
-                <td>${percentage("Ambient")}</td>
-                <td>${percentage("Chiller")}</td>
+                ${splitCell("Freezer")}
+${splitCell("Ambient")}
+${splitCell("Chiller")}
                 <td>${total.toLocaleString("en-GB")}</td>
             </tr>
         `;
