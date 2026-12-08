@@ -3938,6 +3938,29 @@ function renderDailyStoreSplit(filtered) {
         const percentage = store => total > 0
             ? (row[store] / total * 100).toFixed(1) + "%"
             : "0.0%";
+      const splitCell = store => {
+    const values = [...new Set([
+        row.Freezer,
+        row.Ambient,
+        row.Chiller
+    ])].sort((a, b) => b - a);
+
+    const rank = values.indexOf(row[store]);
+
+    let style;
+
+    if (values.length === 1) {
+        style = "background:#eaf2f8;color:#183153;";
+    } else if (rank === 0) {
+        style = "background:#e4f2df;color:#28543a;";
+    } else if (rank === values.length - 1) {
+        style = "background:#f8dddd;color:#9b2222;";
+    } else {
+        style = "background:#fff0df;color:#8a4b08;";
+    }
+
+    return `<td style="${style}font-weight:bold;">${percentage(store)}</td>`;
+};
 
         return `
             <tr>
