@@ -3804,7 +3804,6 @@ showAppTab("dashboard");
       startActiveRouteTimerSync();
 startVanDetailsSync();
         renderEntries();
-          renderDailyStoreSplit(filtered);
         renderLoading();
         renderRouteLoading();
 renderVanDetails();
@@ -4077,7 +4076,7 @@ const sorted = [...personFiltered].sort((a, b) =>
             </tr>`;
         }).join("");
     }
-
+    renderDailyStoreSplit(filtered);
     renderLoading();
     renderRouteLoading();
 }
