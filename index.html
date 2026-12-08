@@ -811,6 +811,12 @@ Sign Out
 <div class="section">
 <h2>Picker Results</h2>
 <p class="small">Records are protected from editing and deletion unless Admin Mode is unlocked.</p>
+  <div style="margin:12px 0;">
+    <label for="pickerPersonFilter"><strong>Filter by Person:</strong></label>
+    <select id="pickerPersonFilter" onchange="renderEntries()">
+        <option value="">All Staff</option>
+    </select>
+  </div>
 <div class="section">
 <h2>Loading Records</h2>
 <p class="small">Manual Frozen and Ambient records. Protected from editing and deletion unless Admin Mode is unlocked.</p>
@@ -3918,9 +3924,42 @@ document.getElementById("topChillerPicker").textContent =
     buildLeaderboard(staff.filter(p => p.building === "Chiller"),
         "chillerLeaderboard", chillerAverage);
 
-    const sorted = [...filtered].sort((a, b) =>
-        b.date.localeCompare(a.date)
-    );
+    const personSelect = document.getElementById("pickerPersonFilter");
+let personFiltered = filtered;
+
+if (personSelect) {
+    const selectedPerson = personSelect.value;
+
+    const people = [...new Set(
+        filtered.map(e => String(e.name || "").trim()).filter(Boolean)
+    )].sort();
+
+    personSelect.innerHTML = "";
+
+    const allOption = document.createElement("option");
+    allOption.value = "";
+    allOption.textContent = "All Staff";
+    personSelect.appendChild(allOption);
+
+    people.forEach(name => {
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = name;
+        personSelect.appendChild(option);
+    });
+
+    personSelect.value = people.includes(selectedPerson) ? selectedPerson : "";
+
+    if (personSelect.value) {
+        personFiltered = filtered.filter(
+            e => String(e.name || "").trim() === personSelect.value
+        );
+    }
+}
+
+const sorted = [...personFiltered].sort((a, b) =>
+    b.date.localeCompare(a.date)
+);
 
     document.getElementById("deleteHeading").classList.toggle(
         "hidden", !adminUnlocked
