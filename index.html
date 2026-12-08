@@ -3095,34 +3095,11 @@ function renderLoading() {
         ambient.vansPerLoaderHour.toFixed(2);
 
     
-const personFilter = document.getElementById("pickerPersonFilter");
 
-const people = [...new Set(
-    filtered.map(e => String(e.name || "").trim()).filter(Boolean)
-)].sort();
-
-const selectedPerson = personFilter.value;
-
-personFilter.innerHTML =
-    '<option value="">All Staff</option>' +
-    people.map(name =>
-        `<option value="${escapeHTML(name)}">${escapeHTML(name)}</option>`
-    ).join("");
-
-if (people.includes(selectedPerson)) {
-    personFilter.value = selectedPerson;
-}
-
-const personFiltered = selectedPerson
-    ? filtered.filter(e => String(e.name || "").trim() === selectedPerson)
-    : filtered;
-
-const sorted = [...personFiltered].sort((a, b) =>
+const sorted = [...filtered].sort((a, b) =>
     b.date.localeCompare(a.date)
 );
 
-        b.date.localeCompare(a.date)
-    );
 
     document.getElementById("loadingDeleteHeading").classList.toggle(
         "hidden", !adminUnlocked
