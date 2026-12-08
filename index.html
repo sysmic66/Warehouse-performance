@@ -811,7 +811,43 @@ Sign Out
 <div class="section">
 <h2>Picker Results</h2>
 <p class="small">Records are protected from editing and deletion unless Admin Mode is unlocked.</p>
+<div class="section">
+<h2>Loading Records</h2>
+<p class="small">Manual Frozen and Ambient records. Protected from editing and deletion unless Admin Mode is unlocked.</p>
 
+<div class="table-wrap">
+<table>
+<thead>
+<th>Date</th><th>Area</th><th>Loaders</th>
+<th>Vans</th><th>Minutes</th>
+<th>Mins/Van</th><th>Vans/Hour</th>
+<th id="loadingDeleteHeading" class="hidden">Actions</th>
+</tr>
+</thead>
+<tbody id="loadingResults"></tbody>
+</table>
+</div>
+</div>
+
+<div class="section">
+<h2>Picker Results</h2>
+<p class="small">Records are protected from editing and deletion unless Admin Mode is unlocked.</p>
+
+<div class="table-wrap">
+<table>
+<thead><tr>
+<th>Date</th><th>Picker</th><th>Store</th><th>Routes</th>
+<th>Units</th><th>Minutes</th><th>Avg Mins/Route</th>
+<th>Avg Units/Route</th><th>Units/Hour</th>
+<th id="deleteHeading" class="hidden">Actions</th>
+</tr></thead>
+<tbody id="resultsTable"></tbody>
+</table>
+</div>
+</div>
+
+<div class="section">
+<h2>Admin Section
 <div class="table-wrap">
 <table>
 <thead><tr>
@@ -3058,7 +3094,33 @@ function renderLoading() {
     document.getElementById("ambientLoaderRate").textContent =
         ambient.vansPerLoaderHour.toFixed(2);
 
-    const sorted = [...filtered].sort((a, b) =>
+    
+const personFilter = document.getElementById("pickerPersonFilter");
+
+const people = [...new Set(
+    filtered.map(e => String(e.name || "").trim()).filter(Boolean)
+)].sort();
+
+const selectedPerson = personFilter.value;
+
+personFilter.innerHTML =
+    '<option value="">All Staff</option>' +
+    people.map(name =>
+        `<option value="${escapeHTML(name)}">${escapeHTML(name)}</option>`
+    ).join("");
+
+if (people.includes(selectedPerson)) {
+    personFilter.value = selectedPerson;
+}
+
+const personFiltered = selectedPerson
+    ? filtered.filter(e => String(e.name || "").trim() === selectedPerson)
+    : filtered;
+
+const sorted = [...personFiltered].sort((a, b) =>
+    b.date.localeCompare(a.date)
+);
+
         b.date.localeCompare(a.date)
     );
 
@@ -3891,7 +3953,7 @@ document.getElementById("topChillerPicker").textContent =
 
     if (sorted.length === 0) {
         results.innerHTML =
-            `<tr><td colspan="${adminUnlocked ? 10 : 9}">No records for this period</td></tr>`;
+            `<tr><td colspan="${adminUnlocked ? 10 : 9}">No records found for this person and period</td></tr>`;
     } else {
         results.innerHTML = sorted.map(e => {
             const routes = Number(e.routes);
