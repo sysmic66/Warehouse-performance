@@ -3893,11 +3893,30 @@ vegHistory: [
         );
     });
 
-    document.querySelectorAll(".app-tabs button").forEach(button => {
+        document.querySelectorAll(".app-tabs button").forEach(button => {
         button.classList.toggle(
             "active",
             button.getAttribute("onclick").includes("'" + tabName + "'")
         );
+    });
+
+    if (tabName === "records") {
+        showPickingRecordsView("picker");
+    }
+}
+
+function showPickingRecordsView(view) {
+    document.querySelectorAll("#mainApp .section").forEach(section => {
+        const heading = section.querySelector("h2");
+        const title = heading ? heading.textContent.trim() : "";
+
+        if (title === "Picker Results") {
+            section.classList.toggle("hidden", view !== "picker");
+        }
+
+        if (title === "Daily Store Unit Split") {
+            section.classList.toggle("hidden", view !== "split");
+        }
     });
 }
 function renderDailyStoreSplit(filtered) {
