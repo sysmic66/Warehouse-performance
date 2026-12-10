@@ -4040,7 +4040,7 @@ function renderDailyStoreSplit(filtered) {
 function completeMissingStoreUnits(date, store) {
     if (!adminUnlocked) return;
 
-    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date) ||
+    if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date) ||
         !["Freezer", "Ambient", "Chiller"].includes(store)) {
         alert("Invalid date or store.");
         return;
