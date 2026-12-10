@@ -4041,7 +4041,7 @@ function renderDailyStoreSplit(filtered) {
             if (!row.recordedStores.has(store)) {
                 return '<td style="background:#fff0df;color:#8a4b08;font-weight:bold;">MISSING</td>';
             }
-            if (!complete || missing.some(site => stores.includes(site))) {
+            if (stores.some(site => !row.recordedStores.has(site))) {
                 return '<td>' + percentage(store) + '</td>';
             }
 
