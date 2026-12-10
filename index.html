@@ -544,6 +544,14 @@ Sign Out
         </div>
     </div>
 
+    <h3>Additional Staff Joining Picking</h3>
+    <p class="small">Add pickers who join after the shift has started. Their area’s store-average pick rate is added from their joining time.</p>
+    <div class="loading-grid">
+        <div class="loading-box"><h3>Additional Picking Group 1</h3><label>Number of Pickers</label><input type="number" id="forecastPickingExtraCount1" min="0" value=""><label>Picking Area</label><select id="forecastPickingExtraArea1"><option value="Freezer">Freezer</option><option value="Ambient">Ambient</option><option value="Chiller">Chiller</option></select><label>Available From</label><input type="time" id="forecastPickingExtraTime1" value="23:00"></div>
+        <div class="loading-box"><h3>Additional Picking Group 2</h3><label>Number of Pickers</label><input type="number" id="forecastPickingExtraCount2" min="0" value=""><label>Picking Area</label><select id="forecastPickingExtraArea2"><option value="Freezer">Freezer</option><option value="Ambient">Ambient</option><option value="Chiller">Chiller</option></select><label>Available From</label><input type="time" id="forecastPickingExtraTime2" value="00:00"></div>
+        <div class="loading-box"><h3>Additional Picking Group 3</h3><label>Number of Pickers</label><input type="number" id="forecastPickingExtraCount3" min="0" value=""><label>Picking Area</label><select id="forecastPickingExtraArea3"><option value="Freezer">Freezer</option><option value="Ambient">Ambient</option><option value="Chiller">Chiller</option></select><label>Available From</label><input type="time" id="forecastPickingExtraTime3" value="01:00"></div>
+    </div>
+
     <h3>Loading Staff</h3>
     <div class="loading-grid">
         <div class="loading-box">
@@ -4609,7 +4617,10 @@ function calculateShiftForecast() {
         "forecastAmbientLoaders",
         "forecastExtraCount1",
         "forecastExtraCount2",
-        "forecastExtraCount3"
+        "forecastExtraCount3",
+        "forecastPickingExtraCount1",
+        "forecastPickingExtraCount2",
+        "forecastPickingExtraCount3"
     ];
 
     for (const id of staffFields) {
@@ -4679,6 +4690,53 @@ function calculateShiftForecast() {
         return;
     }
 
+    const extraPickingGroups = [];
+    for (let i = 1; i <= 3; i++) {
+        const count = Number($("forecastPickingExtraCount" + i).value);
+        const area = $("forecastPickingExtraArea" + i).value;
+        const time = $("forecastPickingExtraTime" + i).value;
+        if (count > 0) {
+            if (!time) {
+                alert("Please enter the joining time for Additional Picking Group " + i);
+                return;
+            }
+            extraPickingGroups.push({ count, area, time: shiftOffset(time) });
+        }
+    }
+
+    function calculatePickingFinish(expectedUnits, initialRate, area, storeAverage) {
+        if (expectedUnits <= 0) return { finish: 0, addedPickers: 0 };
+        const groups = extraPickingGroups.filter(group => group.area === area);
+        const events = [];
+        groups.forEach(group => events.push({ time: group.time, rate: group.count * storeAverage, count: group.count }));
+        events.push({ time: breakStart, isBreak: true }, { time: breakEnd, isBreak: false });
+        events.sort((a, b) => a.time - b.time);
+
+        let current = 0, remaining = expectedUnits, rate = initialRate;
+        let addedPickers = 0, eventIndex = 0, safety = 0;
+        let paused = breakStart <= current && current < breakEnd;
+
+        while (remaining > 0.000001 && safety++ < 1000) {
+            while (eventIndex < events.length && events[eventIndex].time <= current + 0.000001) {
+                const event = events[eventIndex++];
+                if (event.isBreak !== undefined) paused = event.isBreak;
+                else { rate += event.rate; addedPickers += event.count; }
+            }
+            const nextTime = eventIndex < events.length ? events[eventIndex].time : Infinity;
+            const availableRate = paused ? 0 : rate;
+            if (availableRate <= 0) {
+                if (!Number.isFinite(nextTime)) return { finish: Infinity, addedPickers };
+                current = nextTime;
+                continue;
+            }
+            const segmentMinutes = nextTime - current;
+            const requiredMinutes = remaining / availableRate * 60;
+            if (requiredMinutes <= segmentMinutes) { current += requiredMinutes; remaining = 0; }
+            else { remaining -= availableRate * segmentMinutes / 60; current = nextTime; }
+        }
+        return { finish: remaining <= 0.000001 ? current : Infinity, addedPickers };
+    }
+
     areas.forEach(area => {
         const data = picking[area];
         const share = data.units / historicalUnits;
@@ -4706,26 +4764,22 @@ function calculateShiftForecast() {
         const pickerCount = selectedStaff.length;
         const hourlyRate = pickerCount > 0 ? totalTeamRate / pickerCount : 0;
 
-        let workMinutes;
-        if (expectedUnits <= 0) {
-            workMinutes = 0;
-        } else if (totalTeamRate > 0) {
-            workMinutes = expectedUnits / totalTeamRate * 60;
-        } else {
-            workMinutes = Infinity;
-        }
+        const finishResult = calculatePickingFinish(expectedUnits, totalTeamRate, area, storeAverage);
+        const extraPickerCount = finishResult.addedPickers;
+        const workMinutes = Number.isFinite(finishResult.finish) ? finishResult.finish : Infinity;
 
         pickingForecast[area] = {
             share,
             expectedUnits,
             hourlyRate,
-            totalTeamRate,
-            pickerCount,
+            totalTeamRate: totalTeamRate + extraPickingGroups
+                .filter(group => group.area === area && group.time <= 0)
+                .reduce((sum, group) => sum + group.count * storeAverage, 0),
+            pickerCount: pickerCount + extraPickerCount,
             staffRates,
             workMinutes,
-            finish: Number.isFinite(workMinutes)
-                ? addBreakToFinish(workMinutes)
-                : Infinity
+            finish: finishResult.finish,
+            extraPickerCount
         };
     });
 
@@ -5213,11 +5267,11 @@ $("forecastBreakResults").innerHTML = `
                     ${Math.round(result.expectedUnits).toLocaleString()} units
                 </strong>
 
-                ${result.pickerCount} pickers
+                ${result.pickerCount} pickers${result.extraPickerCount ? " (including " + result.extraPickerCount + " joining later)" : ""}
 
                 <br>
 
-                ${result.totalTeamRate.toFixed(1)} combined units/hour
+                ${result.totalTeamRate.toFixed(1)} combined units/hour at start
 
                 <br>
 
