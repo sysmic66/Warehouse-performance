@@ -480,8 +480,15 @@ Sign Out
 
     <label>Target Finish Time</label>
     <input type="time" id="forecastFinish" value="06:00">
-  <label>Planned Loading Start Time</label>
-<input type="time" id="forecastLoadingStart" value="23:45">
+  <label>Loading Start Method</label>
+<select id="forecastLoadingMode">
+    <option value="planned">Use planned loading start time</option>
+    <option value="afterPicking">Start each site when its picking is complete</option>
+</select>
+<div id="plannedLoadingTimeWrap">
+    <label>Planned Loading Start Time</label>
+    <input type="time" id="forecastLoadingStart" value="23:45">
+</div>
   <h3>Team Break</h3>
 
 <label>Break Start Time</label>
@@ -4404,6 +4411,7 @@ function calculateShiftForecast() {
     const date = $("forecastDate").value;
     const shiftStart = $("forecastStart").value;
     const targetFinish = $("forecastFinish").value;
+    const loadingMode = $("forecastLoadingMode").value;
     const plannedLoading = $("forecastLoadingStart").value;
     const breakTime = $("forecastBreakStart").value;
     const breakFinishTime = $("forecastBreakFinish").value;
@@ -4412,7 +4420,7 @@ function calculateShiftForecast() {
     const unitsPerRoute = Number($("forecastUnitsPerRoute").value);
 
     if (!date || !shiftStart || !targetFinish ||
-    !plannedLoading || !breakTime || !breakFinishTime) {
+    (loadingMode === "planned" && !plannedLoading) || !breakTime || !breakFinishTime) {
         alert("Please complete the shift date and all shift times.");
         return;
     }
@@ -4467,7 +4475,7 @@ function calculateShiftForecast() {
     let breakEnd = shiftOffset(breakFinishTime);
     if (breakEnd <= breakStart) breakEnd += 1440;
     const breakDuration = breakEnd - breakStart;
-    const loadingStart = shiftOffset(plannedLoading);
+    const plannedLoadingOffset = loadingMode === "planned" ? shiftOffset(plannedLoading) : null;
 
     function addBreakToFinish(workMinutes) {
         if (workMinutes > breakStart) {
@@ -4691,7 +4699,8 @@ function simulateRollingLoading(
     totalVans,
     frozenRate,
     ambientRate,
-    start,
+    freezerStart,
+    ambientStart,
     baseFreezerLoaders,
     baseAmbientLoaders,
     chillerJoin
@@ -4711,6 +4720,7 @@ function simulateRollingLoading(
         };
     }
 
+    const start = Math.min(freezerStart, ambientStart);
     let current = start;
 
     let frozenDone = 0;
@@ -4725,6 +4735,8 @@ function simulateRollingLoading(
 
     let freezerLoaders = baseFreezerLoaders;
     let ambientLoaders = baseAmbientLoaders;
+    let freezerStarted = freezerStart <= start;
+    let ambientStarted = ambientStart <= start;
 
     let paused =
         breakDuration > 0 &&
@@ -4736,7 +4748,7 @@ function simulateRollingLoading(
 
     const events = [];
 
-    // Break events.
+    // Independent loading start events.\n    if (freezerStart > start) events.push({ time: freezerStart, type: "freezerStart" });\n    if (ambientStart > start) events.push({ time: ambientStart, type: "ambientStart" });\n\n    // Break events.
 
     if (breakDuration > 0) {
 
@@ -4813,7 +4825,7 @@ function simulateRollingLoading(
 
             const event = events[eventIndex];
 
-            if (event.type === "breakStart") {
+            if (event.type === "freezerStart") freezerStarted = true;\n\n            if (event.type === "ambientStart") ambientStarted = true;\n\n            if (event.type === "breakStart") {
                 paused = true;
             }
 
@@ -4849,12 +4861,12 @@ function simulateRollingLoading(
         processEvents();
 
         const freezerRatePerMinute =
-            !paused && freezerLoaders > 0 && frozenDone < totalVans
+            !paused && freezerStarted && freezerLoaders > 0 && frozenDone < totalVans
                 ? freezerLoaders * frozenRate / 60
                 : 0;
 
         const ambientRatePerMinute =
-            !paused && ambientLoaders > 0 && ambientQueue > 0
+            !paused && ambientStarted && ambientLoaders > 0 && ambientQueue > 0
                 ? ambientLoaders * ambientRate / 60
                 : 0;
 
@@ -4994,17 +5006,20 @@ const ambientLoaders = Number(
     $("forecastAmbientLoaders").value
 );
 
-// Both sites begin at the planned loading start.
-// Ambient receives each van as soon as Freezer finishes it.
+// Choose either a shared planned start or independent starts after picking.
+// Freezer can begin as soon as Freezer picking is complete; Ambient can begin
+// as soon as Ambient picking is complete. Vans still flow from Freezer to Ambient.
 
-const freezerLoadingStart = loadingStart;
-const ambientLoadingStart = loadingStart;
+const freezerLoadingStart = loadingMode === "afterPicking" ? freezerFinish : plannedLoadingOffset;
+const ambientLoadingStart = loadingMode === "afterPicking" ? ambientFinish : plannedLoadingOffset;
+const loadingStart = Math.min(freezerLoadingStart, ambientLoadingStart);
 
 const loadingResult = simulateRollingLoading(
     routes,
     frozenRate,
     ambientRate,
-    loadingStart,
+    freezerLoadingStart,
+    ambientLoadingStart,
     freezerLoaders,
     ambientLoaders,
     chillerFinish
@@ -5026,13 +5041,13 @@ const overallCompletion = Math.max(
 
 const timelineEvents = [
     { time: 0, label: "Shift starts", detail: "Picking begins" },
-    { time: loadingStart, label: "Loading starts", detail: "Freezer and Ambient" },
+    { time: freezerLoadingStart, label: "Freezer loading starts", detail: loadingMode === "afterPicking" ? "Freezer picking complete" : "Planned loading start" },\n    { time: ambientLoadingStart, label: "Ambient loading can start", detail: loadingMode === "afterPicking" ? "Ambient picking complete; vans arrive from Freezer" : "Planned loading start; vans arrive from Freezer" },
     { time: freezerFinish, label: "Freezer picking finishes", detail: "Freezer picking complete" },
     { time: ambientFinish, label: "Ambient picking finishes", detail: "Ambient picking complete" },
     { time: chillerFinish, label: "Chiller picking finishes", detail: "Chiller pickers join Ambient loading" },
     { time: breakStart, label: "Team break starts", detail: "Loading pauses" },
     { time: breakEnd, label: "Team break finishes", detail: "Loading resumes after " + breakDuration + " minutes" },
-    { time: frozenCompletion, label: "Freezer loading finishes", detail: "All 20 vans through Freezer" },
+    { time: frozenCompletion, label: "Freezer loading finishes", detail: "All " + routes + " vans through Freezer" },
     { time: ambientCompletion, label: "Ambient loading finishes", detail: "All vans fully loaded" }
 ];
 
