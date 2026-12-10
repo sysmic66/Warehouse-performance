@@ -578,17 +578,19 @@ Sign Out
 
     <div id="forecastResults" class="hidden">
         <h3>Picking Forecast</h3>
-        <div id="forecastBreakResults"></div>
+        <div id="forecastPickingResults"></div>
 
-<div id="forecastPickingResults"></div>
         <h3>Loading Forecast</h3>
         <div id="forecastLoadingResults"></div>
+
         <h3>Shift Completion</h3>
         <div class="stat">
             Projected Finish
             <strong id="forecastCompletion">-</strong>
         </div>
         <p id="forecastSummary"></p>
+
+        <div id="forecastBreakResults"></div>
     </div>
 </div>
   
@@ -5022,7 +5024,7 @@ const timelineEvents = [
     { time: ambientFinish, label: "Ambient picking finishes", detail: "Ambient picking complete" },
     { time: chillerFinish, label: "Chiller picking finishes", detail: "Chiller pickers join Ambient loading" },
     { time: breakStart, label: "Team break starts", detail: "Loading pauses" },
-    { time: breakEnd, label: "Team break finishes", detail: "Loading resumes" },
+    { time: breakEnd, label: "Team break finishes", detail: "Loading resumes after " + breakDuration + " minutes" },
     { time: frozenCompletion, label: "Freezer loading finishes", detail: "All 20 vans through Freezer" },
     { time: ambientCompletion, label: "Ambient loading finishes", detail: "All vans fully loaded" }
 ];
@@ -5031,7 +5033,7 @@ timelineEvents.sort((a, b) => a.time - b.time);
 
 $("forecastBreakResults").innerHTML = `
     <h3>Shift Timeline</h3>
-    <p class="small">Events are shown in the order they are expected to happen. Loading pauses during the planned break.</p>
+    <p class="small">All shift events in time order. The break pauses loading, not picking unless picking is still underway.</p>
     ${timelineEvents.filter(event => Number.isFinite(event.time)).map(event => `
         <div class="stat">
             <strong>${formatForecastTime(event.time)}</strong>
@@ -5039,10 +5041,6 @@ $("forecastBreakResults").innerHTML = `
             <div class="small">${event.detail}</div>
         </div>
     `).join("")}
-    <div class="stat">
-        <strong>${breakDuration} minutes</strong>
-        Planned team break
-    </div>
 `;
 
     // 12. DISPLAY PICKING RESULTS
