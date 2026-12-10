@@ -4495,8 +4495,7 @@ function calculateShiftForecast() {
         const hh = String(Math.floor(clock / 60)).padStart(2, "0");
         const mm = String(clock % 60).padStart(2, "0");
 
-        return hh + ":" + mm +
-            (day > 0 ? " (+" + day + " day)" : "");
+        return hh + ":" + mm;
     };
 
     // 4. STAFF NUMBERS
