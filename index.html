@@ -487,12 +487,8 @@ Sign Out
 <label>Break Start Time</label>
 <input type="time" id="forecastBreakStart" value="03:00">
 
-<label>Break Duration</label>
-<select id="forecastBreakDuration">
-    <option value="30">30 minutes</option>
-    <option value="45" selected>45 minutes</option>
-    <option value="60">60 minutes</option>
-</select>
+<label>Break Finish Time</label>
+<input type="time" id="forecastBreakFinish" value="03:45">
 
     <h3>Expected Workload</h3>
     <label>Expected Routes</label>
@@ -642,12 +638,8 @@ Sign Out
     <label>Break Start Time</label>
     <input type="time" id="historyBreakStart">
 
-    <label>Break Duration</label>
-    <select id="historyBreakDuration">
-        <option value="30">30 minutes</option>
-        <option value="45" selected>45 minutes</option>
-        <option value="60">60 minutes</option>
-    </select>
+    <label>Break Finish Time</label>
+    <input type="time" id="historyBreakFinish">
 
     <label>Planned Finish Time</label>
     <input type="time" id="historyPlannedFinish" value="06:00">
@@ -1279,7 +1271,7 @@ const sortedHistory = (range
             entry.totalUnits == null ? "" : Number(entry.totalUnits).toLocaleString(),
             entry.plannedStaff ?? "",
             entry.actualStaff ?? "",
-            `${entry.breakStart || ""} (${entry.breakDuration || ""} mins)`,
+            `${entry.breakStart || ""} - ${entry.breakFinish || (entry.breakDuration ? "legacy " + entry.breakDuration + " mins" : "")}`,
             entry.plannedFinish || "",
             entry.actualFinish || ""
         ];
@@ -1575,7 +1567,10 @@ async function addShiftHistory() {
     const plannedStaff = Number(document.getElementById("historyPlannedStaff").value);
     const actualStaff = Number(document.getElementById("historyActualStaff").value);
     const breakStart = document.getElementById("historyBreakStart").value;
-    const breakDuration = Number(document.getElementById("historyBreakDuration").value);
+    const breakFinish = document.getElementById("historyBreakFinish").value;
+    const breakStartMinutes = breakStart ? Number(breakStart.slice(0, 2)) * 60 + Number(breakStart.slice(3, 5)) : NaN;
+    const breakFinishMinutes = breakFinish ? Number(breakFinish.slice(0, 2)) * 60 + Number(breakFinish.slice(3, 5)) : NaN;
+    const breakDuration = (breakFinishMinutes - breakStartMinutes + 1440) % 1440;
     const plannedFinish = document.getElementById("historyPlannedFinish").value;
     const actualFinish = document.getElementById("historyActualFinish").value;
 
@@ -1587,6 +1582,8 @@ async function addShiftHistory() {
         !Number.isInteger(plannedStaff) || plannedStaff < 0 ||
         !Number.isInteger(actualStaff) || actualStaff < 0 ||
         !breakStart ||
+        !breakFinish ||
+        breakDuration <= 0 ||
         !plannedFinish ||
         !actualFinish
     ) {
@@ -1604,6 +1601,7 @@ async function addShiftHistory() {
         plannedStaff,
         actualStaff,
         breakStart,
+        breakFinish,
         breakDuration,
         plannedFinish,
         actualFinish,
@@ -1622,6 +1620,7 @@ async function addShiftHistory() {
         document.getElementById("historyPlannedStaff").value = "";
         document.getElementById("historyActualStaff").value = "";
         document.getElementById("historyBreakStart").value = "";
+        document.getElementById("historyBreakFinish").value = "";
         document.getElementById("historyActualFinish").value = "";
 
         alert("Shift history saved.");
@@ -1669,11 +1668,17 @@ async function editShiftHistory(id) {
     const actualStaff = prompt("Actual staff:", entry.actualStaff);
     if (actualStaff === null) return;
 
-    const breakStart = prompt("Break start time:", entry.breakStart);
+    const breakStart = prompt("Break start time (HH:MM):", entry.breakStart || "");
     if (breakStart === null) return;
 
-    const breakDuration = prompt("Break duration in minutes:", entry.breakDuration);
-    if (breakDuration === null) return;
+    const legacyFinish = entry.breakFinish || (entry.breakStart && entry.breakDuration
+        ? (() => {
+            const mins = (Number(entry.breakStart.slice(0, 2)) * 60 + Number(entry.breakStart.slice(3, 5)) + Number(entry.breakDuration)) % 1440;
+            return String(Math.floor(mins / 60)).padStart(2, "0") + ":" + String(mins % 60).padStart(2, "0");
+        })()
+        : "");
+    const breakFinish = prompt("Break finish time (HH:MM):", legacyFinish);
+    if (breakFinish === null) return;
 
     const plannedFinish = prompt("Planned finish time:", entry.plannedFinish);
     if (plannedFinish === null) return;
@@ -1689,7 +1694,12 @@ async function editShiftHistory(id) {
         plannedStaff: Number(plannedStaff),
         actualStaff: Number(actualStaff),
         breakStart: breakStart.trim(),
-        breakDuration: Number(breakDuration),
+        breakFinish: breakFinish.trim(),
+        breakDuration: (() => {
+            const start = Number(breakStart.slice(0, 2)) * 60 + Number(breakStart.slice(3, 5));
+            const finish = Number(breakFinish.slice(0, 2)) * 60 + Number(breakFinish.slice(3, 5));
+            return (finish - start + 1440) % 1440;
+        })(),
         plannedFinish: plannedFinish.trim(),
         actualFinish: actualFinish.trim()
     };
@@ -1701,8 +1711,9 @@ async function editShiftHistory(id) {
         !Number.isInteger(updated.totalUnits) || updated.totalUnits < 0 ||
         !Number.isInteger(updated.plannedStaff) || updated.plannedStaff < 0 ||
         !Number.isInteger(updated.actualStaff) || updated.actualStaff < 0 ||
-        !updated.breakStart ||
-        ![30, 45, 60].includes(updated.breakDuration) ||
+        !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(updated.breakStart) ||
+        !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(updated.breakFinish) ||
+        updated.breakDuration <= 0 ||
         !updated.plannedFinish ||
         !updated.actualFinish
     ) {
@@ -4393,16 +4404,13 @@ function calculateShiftForecast() {
     const targetFinish = $("forecastFinish").value;
     const plannedLoading = $("forecastLoadingStart").value;
     const breakTime = $("forecastBreakStart").value;
-
-const breakDuration = Number(
-    $("forecastBreakDuration").value
-);
+    const breakFinishTime = $("forecastBreakFinish").value;
 
     const routes = Number($("forecastRoutes").value);
     const unitsPerRoute = Number($("forecastUnitsPerRoute").value);
 
     if (!date || !shiftStart || !targetFinish ||
-    !plannedLoading || !breakTime) {
+    !plannedLoading || !breakTime || !breakFinishTime) {
         alert("Please complete the shift date and all shift times.");
         return;
     }
@@ -4413,8 +4421,9 @@ const breakDuration = Number(
         return;
     }
 
-    if (!Number.isFinite(breakDuration) || breakDuration < 0) {
-        alert("Please enter a valid break duration.");
+    if (!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(breakTime) ||
+        !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(breakFinishTime)) {
+        alert("Please enter valid break start and finish times.");
         return;
     }
 
@@ -4453,7 +4462,9 @@ const breakDuration = Number(
     };
 
     const breakStart = shiftOffset(breakTime);
-    const breakEnd = breakStart + breakDuration;
+    let breakEnd = shiftOffset(breakFinishTime);
+    if (breakEnd <= breakStart) breakEnd += 1440;
+    const breakDuration = breakEnd - breakStart;
     const loadingStart = shiftOffset(plannedLoading);
 
     function addBreakToFinish(workMinutes) {
