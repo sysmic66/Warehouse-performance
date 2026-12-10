@@ -2999,6 +2999,7 @@ function getRate(entry) {
 
 function getStoreAverage(filtered, building) {
     const storeEntries = filtered.filter(e =>
+        !e.isStoreTotalAdjustment &&
         (e.building || "Unassigned") === building
     );
 
@@ -3011,7 +3012,7 @@ function getStoreAverage(filtered, building) {
 function groupPickerEntries(filtered) {
     const grouped = {};
 
-    filtered.forEach(e => {
+    filtered.filter(e => !e.isStoreTotalAdjustment).forEach(e => {
         const building = e.building || "Unassigned";
         const key = building + "|" + e.name.toLowerCase();
 
@@ -3926,14 +3927,28 @@ function renderDailyStoreSplit(filtered) {
                 Freezer: 0,
                 Ambient: 0,
                 Chiller: 0,
-                recordedStores: new Set()
+                recordedStores: new Set(),
+                overrides: {}
             };
         }
 
         if (stores.includes(store)) {
-            daily[date][store] += units;
-            daily[date].recordedStores.add(store);
+            if (entry.isStoreTotalAdjustment) {
+                daily[date].overrides[store] = units;
+                daily[date].recordedStores.add(store);
+            } else {
+                daily[date][store] += units;
+                daily[date].recordedStores.add(store);
+            }
         }
+    });
+
+    Object.values(daily).forEach(row => {
+        stores.forEach(store => {
+            if (Object.prototype.hasOwnProperty.call(row.overrides, store)) {
+                row[store] = row.overrides[store];
+            }
+        });
     });
 
     const dates = Object.keys(daily).sort((a, b) =>
@@ -4000,6 +4015,14 @@ function renderDailyStoreSplit(filtered) {
             : '<span style="color:#8a4b08;font-weight:bold;">INCOMPLETE — missing ' +
                 missing.join(", ") + '</span>';
 
+        const completionButtons = adminUnlocked && !complete
+            ? missing.map(store =>
+                '<button class="success" style="margin:3px;padding:5px 8px;" ' +
+                'onclick="completeMissingStoreUnits(\'' + date + '\',\'' + store + '\')">' +
+                'Enter ' + store + ' total</button>'
+              ).join("")
+            : "";
+
         return `
             <tr>
                 <td>${escapeHTML(dayDate)}</td>
@@ -4007,29 +4030,85 @@ function renderDailyStoreSplit(filtered) {
                 ${splitCell("Ambient")}
                 ${splitCell("Chiller")}
                 <td>${total.toLocaleString("en-GB")}</td>
-                <td>${status}</td>
+                <td>${status}<div>${completionButtons}</div></td>
             </tr>
         `;
     }).join("");
+}
+
+// ADMIN ONLY: ENTER A FULL STORE TOTAL WHEN PICKER ATTRIBUTION IS UNKNOWN
+function completeMissingStoreUnits(date, store) {
+    if (!adminUnlocked) return;
+
+    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date) ||
+        !["Freezer", "Ambient", "Chiller"].includes(store)) {
+        alert("Invalid date or store.");
+        return;
+    }
+
+    const adjustmentId = "store-total-" + date + "-" + store.toLowerCase();
+    const existing = entries.find(e =>
+        e.isStoreTotalAdjustment &&
+        e.date === date &&
+        e.building === store
+    );
+
+    const entered = prompt(
+        "Enter the FULL final unit total for " + store + " on " + date +
+        ". This will not be assigned to an individual picker:",
+        existing ? existing.units : ""
+    );
+
+    if (entered === null) return;
+
+    const units = Number(entered);
+    if (!Number.isInteger(units) || units < 0) {
+        alert("Please enter a whole number of units (zero or more).");
+        return;
+    }
+
+    const record = {
+        id: adjustmentId,
+        date: date,
+        name: "Unattributed store total",
+        building: store,
+        routes: 0,
+        units: units,
+        minutes: 0,
+        isStoreTotalAdjustment: true
+    };
+
+    db.collection("pickerEntries")
+        .doc(adjustmentId)
+        .set(record)
+        .then(() => {
+            alert(store + " total saved. It is included in the Daily Store Unit Split only, not picker performance.");
+            renderEntries();
+        })
+        .catch(error => {
+            console.error("Store total save error:", error);
+            alert("Could not save store total: " + error.message);
+        });
 }
 
 // MAIN DASHBOARD
 
 function renderEntries() {
     const filtered = getPeriodEntries();
+    const pickerRecords = filtered.filter(e => !e.isStoreTotalAdjustment);
 
-    const totalRoutes = filtered.reduce((sum, e) => sum + Number(e.routes), 0);
-    const totalUnits = filtered.reduce((sum, e) => sum + Number(e.units), 0);
-    const totalMinutes = filtered.reduce((sum, e) => sum + Number(e.minutes), 0);
+    const totalRoutes = pickerRecords.reduce((sum, e) => sum + Number(e.routes), 0);
+    const totalUnits = pickerRecords.reduce((sum, e) => sum + Number(e.units), 0);
+    const totalMinutes = pickerRecords.reduce((sum, e) => sum + Number(e.minutes), 0);
 
     const overallRate = totalMinutes > 0
         ? totalUnits / totalMinutes * 60 : 0;
 
-    document.getElementById("totalEntries").textContent = filtered.length;
+    document.getElementById("totalEntries").textContent = pickerRecords.length;
     document.getElementById("totalRoutes").textContent = totalRoutes;
     document.getElementById("totalUnits").textContent = totalUnits;
 
-    const staff = groupPickerEntries(filtered);
+    const staff = groupPickerEntries(pickerRecords);
 const topFreezer = staff
     .filter(p => p.building === "Freezer")
     .sort((a, b) => b.rate - a.rate)[0];
@@ -4049,7 +4128,7 @@ document.getElementById("topAmbientPicker").textContent =
 
 document.getElementById("topChillerPicker").textContent =
     topChiller ? topChiller.name + " (" + topChiller.rate.toFixed(1) + ")" : "-";
-    const freezerAverage = getStoreAverage(filtered, "Freezer");
+    const freezerAverage = getStoreAverage(pickerRecords, "Freezer");
     const ambientAverage = getStoreAverage(filtered, "Ambient");
     const chillerAverage = getStoreAverage(filtered, "Chiller");
 
@@ -4073,7 +4152,7 @@ if (personSelect) {
     const selectedPerson = personSelect.value;
 
     const people = [...new Set(
-        filtered.map(e => String(e.name || "").trim()).filter(Boolean)
+        pickerRecords.map(e => String(e.name || "").trim()).filter(Boolean)
     )].sort();
 
     personSelect.innerHTML = "";
@@ -4093,7 +4172,7 @@ if (personSelect) {
     personSelect.value = people.includes(selectedPerson) ? selectedPerson : "";
 
     if (personSelect.value) {
-        personFiltered = filtered.filter(
+        personFiltered = pickerRecords.filter(
             e => String(e.name || "").trim() === personSelect.value
         );
     }
@@ -4183,7 +4262,7 @@ const breakDuration = Number(
     // 2. HISTORICAL RECORDS
 
     const pickingRecords =
-        Array.isArray(entries) ? entries : [];
+        Array.isArray(entries) ? entries.filter(e => !e.isStoreTotalAdjustment) : [];
 
     const loadingRecords =
         Array.isArray(loadingEntries) ? loadingEntries : [];
