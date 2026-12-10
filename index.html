@@ -4018,14 +4018,14 @@ function renderDailyStoreSplit(filtered) {
         const completionButtons = adminUnlocked
             ? missing.map(store =>
                 '<button class="success" style="margin:3px;padding:5px 8px;" ' +
-                'onclick="completeMissingStoreUnits(\\'' + date + '\\',\\'' + store + '\\')">' +
+                'onclick="completeMissingStoreUnits(&quot;' + date + '&quot;,&quot;' + store + '&quot;)">' +
                 'Enter ' + store + ' total</button>'
               ).join("") +
               stores.filter(store =>
                 Object.prototype.hasOwnProperty.call(row.overrides, store)
               ).map(store =>
                 '<button class="edit-button" style="margin:3px;padding:5px 8px;" ' +
-                'onclick="completeMissingStoreUnits(\\'' + date + '\\',\\'' + store + '\\')">' +
+                'onclick="completeMissingStoreUnits(&quot;' + date + '&quot;,&quot;' + store + '&quot;)">' +
                 'Edit ' + store + ' total</button>'
               ).join("")
             : "";
