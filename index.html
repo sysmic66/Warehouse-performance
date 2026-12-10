@@ -4015,11 +4015,18 @@ function renderDailyStoreSplit(filtered) {
             : '<span style="color:#8a4b08;font-weight:bold;">INCOMPLETE — missing ' +
                 missing.join(", ") + '</span>';
 
-        const completionButtons = adminUnlocked && !complete
+        const completionButtons = adminUnlocked
             ? missing.map(store =>
                 '<button class="success" style="margin:3px;padding:5px 8px;" ' +
-                'onclick="completeMissingStoreUnits(\'' + date + '\',\'' + store + '\')">' +
+                'onclick="completeMissingStoreUnits(\\'' + date + '\\',\\'' + store + '\\')">' +
                 'Enter ' + store + ' total</button>'
+              ).join("") +
+              stores.filter(store =>
+                Object.prototype.hasOwnProperty.call(row.overrides, store)
+              ).map(store =>
+                '<button class="edit-button" style="margin:3px;padding:5px 8px;" ' +
+                'onclick="completeMissingStoreUnits(\\'' + date + '\\',\\'' + store + '\\')">' +
+                'Edit ' + store + ' total</button>'
               ).join("")
             : "";
 
@@ -4098,7 +4105,7 @@ function renderEntries() {
     const pickerRecords = filtered.filter(e => !e.isStoreTotalAdjustment);
 
     const totalRoutes = pickerRecords.reduce((sum, e) => sum + Number(e.routes), 0);
-    const totalUnits = pickerRecords.reduce((sum, e) => sum + Number(e.units), 0);
+    const totalUnits = filtered.reduce((sum, e) => sum + Number(e.units), 0);
     const totalMinutes = pickerRecords.reduce((sum, e) => sum + Number(e.minutes), 0);
 
     const overallRate = totalMinutes > 0
