@@ -4277,20 +4277,20 @@ const sorted = [...personFiltered].sort((a, b) =>
 );
 
     document.getElementById("deleteHeading").classList.toggle(
-        "hidden", !adminUnlocked
+        "hidden", !(adminUnlocked && adminButtonsVisible)
     );
     const results = document.getElementById("resultsTable");
 
 
     if (sorted.length === 0) {
         results.innerHTML =
-            `<tr><td colspan="${adminUnlocked ? 10 : 9}">No records found for this person and period</td></tr>`;
+            `<tr><td colspan="${(adminUnlocked && adminButtonsVisible) ? 10 : 9}">No records found for this person and period</td></tr>`;
     } else {
         results.innerHTML = sorted.map(e => {
             const routes = Number(e.routes);
             const rate = getRate(e);
 
-            const deleteCell = adminUnlocked
+            const deleteCell = (adminUnlocked && adminButtonsVisible)
                 ? `<td>
                     <button class="edit-button" onclick="editEntry('${String(e.id)}')">Edit</button>
                     <button class="danger" onclick="deleteEntry('${String(e.id)}')">Delete</button>
