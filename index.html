@@ -4638,16 +4638,20 @@ const ambientShare = 1;
         }
     });
 
-    const frozenRate = loadingRates.Frozen.labourHours > 0
-        ? loadingRates.Frozen.vans / loadingRates.Frozen.labourHours
-        : 0;
+    // Freezer baseline: the whole four-person team averages 3.5 minutes per van.
+    // Convert this to a per-loader hourly rate so the forecast scales with the
+    // number of Freezer loaders entered (e.g. 3 staff take longer than 4).
+    const freezerBaselineTeamSize = 4;
+    const freezerMinutesPerVanForWholeTeam = 3.5;
+    const frozenRate =
+        60 / (freezerMinutesPerVanForWholeTeam * freezerBaselineTeamSize);
 
+    // Ambient continues to use its measured historical labour productivity.
     const ambientRate = loadingRates.Ambient.labourHours > 0
         ? loadingRates.Ambient.vans / loadingRates.Ambient.labourHours
         : 0;
 
-    if ((expectedFrozenVans > 0 && frozenRate <= 0) ||
-        (expectedAmbientVans > 0 && ambientRate <= 0)) {
+    if (expectedAmbientVans > 0 && ambientRate <= 0) {
 
         alert("Historical loading speed is missing for a required area.");
         return;
