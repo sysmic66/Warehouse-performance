@@ -883,7 +883,7 @@ Sign Out
                     <th>Milk Units</th>
                     <th>Veg Units</th>
                     <th>Mezz Units</th>
-                    <th>Main Store Units</th>
+                    <th>Total Store Units</th>
                     <th>Status / Admin Entry</th>
                 </tr>
             </thead>
@@ -4041,18 +4041,18 @@ function renderDailyStoreSplit(filtered) {
             if (!row.recordedStores.has(store)) {
                 return '<td style="background:#fff0df;color:#8a4b08;font-weight:bold;">MISSING</td>';
             }
-            if (stores.some(site => !row.recordedStores.has(site))) {
-                return '<td>' + percentage(store) + '</td>';
+            let style = "";
+            if (stores.every(site => row.recordedStores.has(site))) {
+                const values = [...new Set([row.Freezer, row.Ambient, row.Chiller])].sort((a, b) => b - a);
+                const rank = values.indexOf(row[store]);
+                if (values.length === 1) style = "background:#eaf2f8;color:#183153;";
+                else if (rank === 0) style = "background:#e4f2df;color:#28543a;";
+                else if (rank === values.length - 1) style = "background:#f8dddd;color:#9b2222;";
+                else style = "background:#fff0df;color:#8a4b08;";
             }
-
-            const values = [...new Set([row.Freezer, row.Ambient, row.Chiller])].sort((a, b) => b - a);
-            const rank = values.indexOf(row[store]);
-            let style;
-            if (values.length === 1) style = "background:#eaf2f8;color:#183153;";
-            else if (rank === 0) style = "background:#e4f2df;color:#28543a;";
-            else if (rank === values.length - 1) style = "background:#f8dddd;color:#9b2222;";
-            else style = "background:#fff0df;color:#8a4b08;";
-            return '<td style="' + style + 'font-weight:bold;">' + percentage(store) + '</td>';
+            return '<td style="' + style + 'font-weight:bold;text-align:center;">' +
+                '<div style="font-size:11px;font-weight:normal;opacity:.8;">' + percentage(store) + '</div>' +
+                '<div style="font-size:15px;">' + row[store].toLocaleString("en-GB") + '</div></td>';
         };
 
         const additionalCell = site => row.recordedAdditionalSites.has(site)
