@@ -5013,35 +5013,37 @@ const overallCompletion = Math.max(
     frozenCompletion,
     ambientCompletion
 );
-// DISPLAY PLANNED BREAK
+// 11. DISPLAY THE SHIFT IN CHRONOLOGICAL ORDER
+
+const timelineEvents = [
+    { time: 0, label: "Shift starts", detail: "Picking begins" },
+    { time: loadingStart, label: "Loading starts", detail: "Freezer and Ambient" },
+    { time: freezerFinish, label: "Freezer picking finishes", detail: "Freezer picking complete" },
+    { time: ambientFinish, label: "Ambient picking finishes", detail: "Ambient picking complete" },
+    { time: chillerFinish, label: "Chiller picking finishes", detail: "Chiller pickers join Ambient loading" },
+    { time: breakStart, label: "Team break starts", detail: "Loading pauses" },
+    { time: breakEnd, label: "Team break finishes", detail: "Loading resumes" },
+    { time: frozenCompletion, label: "Freezer loading finishes", detail: "All 20 vans through Freezer" },
+    { time: ambientCompletion, label: "Ambient loading finishes", detail: "All vans fully loaded" }
+];
+
+timelineEvents.sort((a, b) => a.time - b.time);
 
 $("forecastBreakResults").innerHTML = `
+    <h3>Shift Timeline</h3>
+    <p class="small">Events are shown in the order they are expected to happen. Loading pauses during the planned break.</p>
+    ${timelineEvents.filter(event => Number.isFinite(event.time)).map(event => `
+        <div class="stat">
+            <strong>${formatForecastTime(event.time)}</strong>
+            ${event.label}
+            <div class="small">${event.detail}</div>
+        </div>
+    `).join("")}
     <div class="stat">
-        Planned Team Break
-
-        <strong>
-            ${formatForecastTime(breakStart)}
-            - ${formatForecastTime(breakEnd)}
-        </strong>
-
-        ${breakDuration} minutes
+        <strong>${breakDuration} minutes</strong>
+        Planned team break
     </div>
 `;
-    // 11. DISPLAY BREAK INFORMATION
-
-    $("forecastBreakResults").innerHTML = `
-        <div class="stat">
-            Planned Team Break
-
-            <strong>
-                ${formatForecastTime(breakStart)}
-                -
-                ${formatForecastTime(breakEnd)}
-            </strong>
-
-            ${breakDuration} minutes
-        </div>
-    `;
 
     // 12. DISPLAY PICKING RESULTS
 
