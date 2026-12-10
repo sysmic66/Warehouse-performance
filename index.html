@@ -3238,7 +3238,7 @@ function getPeriodEntries() {
     const period = document.getElementById("period").value;
     if (period === "last30") {
         document.getElementById("periodDescription").textContent =
-            "Showing the 30 most recent picking records (or all available if fewer). Selecting a person shows their own 30 most recent records.";
+            "Each report shows its 30 most recent records (or all available if fewer). Picker filters show the selected person and store\u2019s own latest records; Daily Store Split shows the latest 30 dates.";
         return getMostRecentRecords(entries);
     }
 
@@ -4541,7 +4541,7 @@ const last30Mode = document.getElementById("period").value === "last30";
 const pickerFilterSource = last30Mode
     ? entries.filter(e => !e.isStoreTotalAdjustment && !e.isIndependentSiteTotal)
     : pickerRecords;
-let personFiltered = pickerRecords;
+let personFiltered = last30Mode ? pickerFilterSource : pickerRecords;
 
 if (personSelect) {
     const selectedPerson = personSelect.value;
