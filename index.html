@@ -1711,8 +1711,8 @@ async function editShiftHistory(id) {
         !Number.isInteger(updated.totalUnits) || updated.totalUnits < 0 ||
         !Number.isInteger(updated.plannedStaff) || updated.plannedStaff < 0 ||
         !Number.isInteger(updated.actualStaff) || updated.actualStaff < 0 ||
-        !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(updated.breakStart) ||
-        !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(updated.breakFinish) ||
+        !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(updated.breakStart) ||
+        !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(updated.breakFinish) ||
         updated.breakDuration <= 0 ||
         !updated.plannedFinish ||
         !updated.actualFinish
@@ -4421,8 +4421,8 @@ function calculateShiftForecast() {
         return;
     }
 
-    if (!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(breakTime) ||
-        !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(breakFinishTime)) {
+    if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(breakTime) ||
+        !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(breakFinishTime)) {
         alert("Please enter valid break start and finish times.");
         return;
     }
