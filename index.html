@@ -875,7 +875,8 @@ Sign Out
                     <th>Freezer</th>
                     <th>Ambient</th>
                     <th>Chiller</th>
-                    <th>Total Units</th>
+                    <th>Recorded Units</th>
+                    <th>Status</th>
                 </tr>
             </thead>
             <tbody id="dailyStoreSplitResults"></tbody>
@@ -3910,10 +3911,13 @@ function renderDailyStoreSplit(filtered) {
     const tbody = document.getElementById("dailyStoreSplitResults");
     if (!tbody) return;
 
+    const stores = ["Freezer", "Ambient", "Chiller"];
     const daily = {};
 
     filtered.forEach(entry => {
         const date = entry.date;
+        if (!date) return;
+
         const store = entry.building || "Unassigned";
         const units = Number(entry.units) || 0;
 
@@ -3921,12 +3925,14 @@ function renderDailyStoreSplit(filtered) {
             daily[date] = {
                 Freezer: 0,
                 Ambient: 0,
-                Chiller: 0
+                Chiller: 0,
+                recordedStores: new Set()
             };
         }
 
-        if (Object.prototype.hasOwnProperty.call(daily[date], store)) {
+        if (stores.includes(store)) {
             daily[date][store] += units;
+            daily[date].recordedStores.add(store);
         }
     });
 
@@ -3936,13 +3942,15 @@ function renderDailyStoreSplit(filtered) {
 
     if (dates.length === 0) {
         tbody.innerHTML =
-            '<tr><td colspan="5">No picking records for this period</td></tr>';
+            '<tr><td colspan="6">No picking records for this period</td></tr>';
         return;
     }
 
     tbody.innerHTML = dates.map(date => {
         const row = daily[date];
-        const total = row.Freezer + row.Ambient + row.Chiller;
+        const missing = stores.filter(store => !row.recordedStores.has(store));
+        const complete = missing.length === 0;
+        const total = stores.reduce((sum, store) => sum + row[store], 0);
 
         const d = new Date(date + "T12:00:00");
         const dayDate = d.toLocaleDateString("en-GB", {
@@ -3955,41 +3963,56 @@ function renderDailyStoreSplit(filtered) {
         const percentage = store => total > 0
             ? (row[store] / total * 100).toFixed(1) + "%"
             : "0.0%";
-      const splitCell = store => {
-    const values = [...new Set([
-        row.Freezer,
-        row.Ambient,
-        row.Chiller
-    ])].sort((a, b) => b - a);
 
-    const rank = values.indexOf(row[store]);
+        const splitCell = store => {
+            if (!row.recordedStores.has(store)) {
+                return '<td style="background:#fff0df;color:#8a4b08;font-weight:bold;">MISSING</td>';
+            }
 
-    let style;
+            if (!complete) {
+                return '<td>' + percentage(store) + '</td>';
+            }
 
-    if (values.length === 1) {
-        style = "background:#eaf2f8;color:#183153;";
-    } else if (rank === 0) {
-        style = "background:#e4f2df;color:#28543a;";
-    } else if (rank === values.length - 1) {
-        style = "background:#f8dddd;color:#9b2222;";
-    } else {
-        style = "background:#fff0df;color:#8a4b08;";
-    }
+            const values = [...new Set([
+                row.Freezer,
+                row.Ambient,
+                row.Chiller
+            ])].sort((a, b) => b - a);
 
-    return `<td style="${style}font-weight:bold;">${percentage(store)}</td>`;
-};
+            const rank = values.indexOf(row[store]);
+            let style;
+
+            if (values.length === 1) {
+                style = "background:#eaf2f8;color:#183153;";
+            } else if (rank === 0) {
+                style = "background:#e4f2df;color:#28543a;";
+            } else if (rank === values.length - 1) {
+                style = "background:#f8dddd;color:#9b2222;";
+            } else {
+                style = "background:#fff0df;color:#8a4b08;";
+            }
+
+            return `<td style="${style}font-weight:bold;">${percentage(store)}</td>`;
+        };
+
+        const status = complete
+            ? '<span style="color:#28543a;font-weight:bold;">COMPLETE</span>'
+            : '<span style="color:#8a4b08;font-weight:bold;">INCOMPLETE — missing ' +
+                missing.join(", ") + '</span>';
 
         return `
             <tr>
                 <td>${escapeHTML(dayDate)}</td>
                 ${splitCell("Freezer")}
-${splitCell("Ambient")}
-${splitCell("Chiller")}
+                ${splitCell("Ambient")}
+                ${splitCell("Chiller")}
                 <td>${total.toLocaleString("en-GB")}</td>
+                <td>${status}</td>
             </tr>
         `;
     }).join("");
-    }
+}
+
 // MAIN DASHBOARD
 
 function renderEntries() {
