@@ -647,14 +647,15 @@ Sign Out
 <h2>Report Period</h2>
 
 <label>Select Report</label>
-<select id="period" onchange="renderEntries(); renderShiftHistory()">
+<select id="period" onchange="renderEntries(); renderShiftHistory(); renderVegShiftHistory()">
 <option value="daily">Daily</option>
 <option value="weekly">Weekly</option>
 <option value="monthly">Monthly</option>
+<option value="last30">Last 30 Records</option>
 </select>
 
 <label>Select Date</label>
-<input type="date" id="filterDate" onchange="renderEntries(); renderShiftHistory()">
+<input type="date" id="filterDate" onchange="renderEntries(); renderShiftHistory(); renderVegShiftHistory()">
 
 <p id="periodDescription"></p>
 </div>
@@ -1277,15 +1278,16 @@ function renderShiftHistory() {
     }
 
     const range = getDateRange();
+    const period = document.getElementById("period").value;
 
-const sortedHistory = (range
-    ? shiftHistoryEntries.filter(e =>
-        e.date >= range.start && e.date <= range.end
-    )
-    : []
-).sort((a, b) =>
-        String(b.date || "").localeCompare(String(a.date || ""))
-    );
+const sortedHistory = (period === "last30"
+    ? getMostRecentRecords(shiftHistoryEntries)
+    : range
+        ? shiftHistoryEntries.filter(e =>
+            e.date >= range.start && e.date <= range.end
+        ).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+        : []
+);
 
     tbody.innerHTML = "";
 
@@ -1370,9 +1372,14 @@ function renderVegShiftHistory() {
         actionsHeading.classList.toggle("hidden", !adminUnlocked);
     }
 
-    const sortedEntries = [...vegShiftEntries].sort((a, b) =>
-        String(b.date || "").localeCompare(String(a.date || ""))
-    );
+    const period = document.getElementById("period").value;
+    const range = getDateRange();
+    const sortedEntries = period === "last30"
+        ? getMostRecentRecords(vegShiftEntries)
+        : range
+            ? vegShiftEntries.filter(e => e.date >= range.start && e.date <= range.end)
+                .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+            : [];
 
     tbody.innerHTML = "";
 
@@ -3179,7 +3186,7 @@ function getDateRange() {
     const selected = document.getElementById("filterDate").value;
     const period = document.getElementById("period").value;
 
-    if (!selected) return null;
+    if (period === "last30" || !selected) return null;
 
     const date = new Date(selected + "T12:00:00");
     let start = new Date(date);
@@ -3209,9 +3216,21 @@ function getDateRange() {
     };
 }
 
-function getPeriodEntries() {
-    const range = getDateRange();
+function getMostRecentRecords(records, limit = 30) {
+    return [...(Array.isArray(records) ? records : [])]
+        .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+        .slice(0, limit);
+}
 
+function getPeriodEntries() {
+    const period = document.getElementById("period").value;
+    if (period === "last30") {
+        document.getElementById("periodDescription").textContent =
+            "Showing the 30 most recent picking records (or all available if fewer). Selecting a person shows their own 30 most recent records.";
+        return getMostRecentRecords(entries);
+    }
+
+    const range = getDateRange();
     if (!range) return [];
 
     document.getElementById("periodDescription").textContent =
@@ -3223,20 +3242,22 @@ function getPeriodEntries() {
 }
 
 function getPeriodLoading() {
+    if (document.getElementById("period").value === "last30") {
+        return getMostRecentRecords(loadingEntries);
+    }
     const range = getDateRange();
-
     if (!range) return [];
-
     return loadingEntries.filter(e =>
         e.date >= range.start && e.date <= range.end
     );
 }
 
 function getPeriodRouteLoading() {
+    if (document.getElementById("period").value === "last30") {
+        return getMostRecentRecords(routeLoadingEntries);
+    }
     const range = getDateRange();
-
     if (!range) return [];
-
     return routeLoadingEntries.filter(e =>
         e.date >= range.start && e.date <= range.end
     );
@@ -4220,7 +4241,10 @@ function renderDailyStoreSplit(filtered) {
         });
     });
 
-    const dates = Object.keys(daily).sort((a, b) => b.localeCompare(a));
+    let dates = Object.keys(daily).sort((a, b) => b.localeCompare(a));
+    if (document.getElementById("period").value === "last30") {
+        dates = dates.slice(0, 30);
+    }
     if (dates.length === 0) {
         tbody.innerHTML = '<tr><td colspan="9">No picking records for this period</td></tr>';
         return;
@@ -4501,13 +4525,17 @@ document.getElementById("topChillerPicker").textContent =
         "chillerLeaderboard", chillerAverage);
 
     const personSelect = document.getElementById("pickerPersonFilter");
+const last30Mode = document.getElementById("period").value === "last30";
+const pickerFilterSource = last30Mode
+    ? entries.filter(e => !e.isStoreTotalAdjustment && !e.isIndependentSiteTotal)
+    : pickerRecords;
 let personFiltered = pickerRecords;
 
 if (personSelect) {
     const selectedPerson = personSelect.value;
 
     const people = [...new Set(
-        pickerRecords.map(e => String(e.name || "").trim()).filter(Boolean)
+        pickerFilterSource.map(e => String(e.name || "").trim()).filter(Boolean)
     )].sort();
 
     personSelect.innerHTML = "";
@@ -4527,7 +4555,7 @@ if (personSelect) {
     personSelect.value = people.includes(selectedPerson) ? selectedPerson : "";
 
     if (personSelect.value) {
-        personFiltered = pickerRecords.filter(
+        personFiltered = pickerFilterSource.filter(
             e => String(e.name || "").trim() === personSelect.value
         );
     }
@@ -4550,6 +4578,10 @@ if (storeSelect) {
             e => String(e.building || "").trim() === storeSelect.value
         );
     }
+}
+
+if (last30Mode) {
+    personFiltered = getMostRecentRecords(personFiltered);
 }
 
 const sorted = [...personFiltered].sort((a, b) =>
@@ -4602,7 +4634,7 @@ const sorted = [...personFiltered].sort((a, b) =>
             </tr>`;
         }).join("");
     }
-    renderDailyStoreSplit(filtered);
+    renderDailyStoreSplit(document.getElementById("period").value === "last30" ? entries : filtered);
     renderLoading();
     renderRouteLoading();
 }
