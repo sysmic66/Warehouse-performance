@@ -4646,10 +4646,13 @@ const ambientShare = 1;
     const frozenRate =
         60 / (freezerMinutesPerVanForWholeTeam * freezerBaselineTeamSize);
 
-    // Ambient continues to use its measured historical labour productivity.
-    const ambientRate = loadingRates.Ambient.labourHours > 0
-        ? loadingRates.Ambient.vans / loadingRates.Ambient.labourHours
-        : 0;
+    // Ambient baseline: the whole six-person team averages 8 minutes per van.
+    // Convert this to a per-loader hourly rate so the forecast scales as
+    // Ambient staff join or leave the loading team.
+    const ambientBaselineTeamSize = 6;
+    const ambientMinutesPerVanForWholeTeam = 8;
+    const ambientRate =
+        60 / (ambientMinutesPerVanForWholeTeam * ambientBaselineTeamSize);
 
     if (expectedAmbientVans > 0 && ambientRate <= 0) {
 
