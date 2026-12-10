@@ -4706,6 +4706,8 @@ function simulateRollingLoading(
     chillerJoin
 ) {
 
+    const start = Math.min(freezerStart, ambientStart);
+
     if (totalVans <= 0) {
         return {
             frozenCompletion: start,
@@ -4720,7 +4722,6 @@ function simulateRollingLoading(
         };
     }
 
-    const start = Math.min(freezerStart, ambientStart);
     let current = start;
 
     let frozenDone = 0;
