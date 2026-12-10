@@ -553,6 +553,17 @@ Sign Out
         <div class="loading-box"><h3>Additional Picking Group 3</h3><label>Picking Area</label><select id="forecastPickingExtraArea3"><option value="Freezer">Freezer</option><option value="Ambient">Ambient</option><option value="Chiller">Chiller</option></select><label>Available From</label><input type="time" id="forecastPickingExtraTime3" value="01:00"><div id="forecastPickingExtraStaff3" class="forecast-staff-list"></div></div>
     </div>
 
+    <h3>Veg Forecast</h3>
+    <p class="small">Enter the expected Veg weight in kg and select the staff assigned to Veg. The forecast uses the average kg per staff-hour from your completed Veg Shift records.</p>
+    <div class="loading-box" style="background:#fff9c4;">
+        <label>Expected Veg Weight (kg)</label>
+        <input type="number" id="forecastVegWeight" min="0.01" step="0.01" placeholder="Enter expected weight in kg">
+        <label>Veg Start Time (leave blank to use shift start)</label>
+        <input type="time" id="forecastVegStart">
+        <label>Veg Staff</label>
+        <div id="forecastVegStaff" class="forecast-staff-list" style="background:#fffde7;"></div>
+    </div>
+
     <h3>Loading Staff</h3>
     <div class="loading-grid">
         <div class="loading-box">
@@ -614,6 +625,9 @@ Sign Out
     <div id="forecastResults" class="hidden">
         <h3>Picking Forecast</h3>
         <div id="forecastPickingResults"></div>
+
+        <h3>Veg Forecast</h3>
+        <div id="forecastVegResults"></div>
 
         <h3>Loading Forecast</h3>
         <div id="forecastLoadingResults"></div>
@@ -2380,6 +2394,36 @@ function renderForecastStaffSelectors() {
             container.appendChild(label);
         });
     });
+
+    const vegContainer = document.getElementById("forecastVegStaff");
+    if (vegContainer) {
+        const selectedVegStaff = new Set(
+            Array.from(vegContainer.querySelectorAll('input[type="checkbox"]:checked'))
+                .map(input => input.value)
+        );
+        vegContainer.innerHTML = "";
+        if (!staffNames.length) {
+            const message = document.createElement("p");
+            message.className = "small";
+            message.textContent = "Staff list loading...";
+            vegContainer.appendChild(message);
+        } else {
+            staffNames.forEach(name => {
+                const label = document.createElement("label");
+                label.className = "forecast-staff-option";
+                label.style.backgroundColor = "#fff9c4";
+                const checkbox = document.createElement("input");
+                checkbox.type = "checkbox";
+                checkbox.value = name;
+                checkbox.checked = selectedVegStaff.has(name);
+                const nameText = document.createElement("span");
+                nameText.textContent = name;
+                label.appendChild(checkbox);
+                label.appendChild(nameText);
+                vegContainer.appendChild(label);
+            });
+        }
+    }
 
     for (let group = 1; group <= 3; group++) {
         const container = document.getElementById("forecastPickingExtraStaff" + group);
@@ -5468,6 +5512,67 @@ $("forecastBreakResults").innerHTML = `
     $("forecastPickingResults").innerHTML =
         '<p class="small">' + escapeHTML(splitDescription) +
         ' Each site percentage is averaged across those daily records.</p>' + pickingHTML;
+
+    // VEG FORECAST: use up to 30 most recent complete Veg Shift records.
+    const vegWeight = Number($("forecastVegWeight").value);
+    const selectedVegStaff = $("forecastVegStaff")
+        ? Array.from($("forecastVegStaff").querySelectorAll('input[type="checkbox"]:checked'))
+            .map(input => input.value)
+        : [];
+    const vegStartTime = $("forecastVegStart").value || shiftStart;
+    const vegHistory = (Array.isArray(vegShiftEntries) ? vegShiftEntries : [])
+        .map(record => {
+            let staffHours = 0;
+            [1, 2].forEach(index => {
+                const name = record["staff" + index];
+                const start = record["start" + index];
+                const finish = record["finish" + index];
+                if (!name || !start || !finish) return;
+                let duration = clockMinutes(finish) - clockMinutes(start);
+                if (duration <= 0) duration += 1440;
+                if (duration > 0 && duration <= 18 * 60) staffHours += duration / 60;
+            });
+            return {
+                date: record.date || "",
+                weight: Number(record.weight) || 0,
+                staffHours
+            };
+        })
+        .filter(record => record.weight > 0 && record.staffHours > 0)
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, 30);
+    const historicalVegWeight = vegHistory.reduce((sum, record) => sum + record.weight, 0);
+    const historicalVegStaffHours = vegHistory.reduce((sum, record) => sum + record.staffHours, 0);
+    const vegRate = historicalVegStaffHours > 0
+        ? historicalVegWeight / historicalVegStaffHours
+        : 0;
+
+    if (vegWeight > 0 && selectedVegStaff.length > 0 && vegRate > 0) {
+        const vegStartOffset = shiftOffset(vegStartTime);
+        const vegWorkMinutes = vegWeight / (vegRate * selectedVegStaff.length) * 60;
+        let vegFinishOffset = vegStartOffset;
+        if (vegFinishOffset >= breakStart && vegFinishOffset < breakEnd) {
+            vegFinishOffset = breakEnd;
+        }
+        vegFinishOffset += vegWorkMinutes;
+        if (vegStartOffset < breakStart && vegFinishOffset > breakStart) {
+            vegFinishOffset += breakDuration;
+        }
+        $("forecastVegResults").innerHTML = `
+            <div class="stat" style="background:#fff9c4;">
+                Estimated Veg Finish
+                <strong>${formatForecastTime(vegFinishOffset)}</strong>
+                <div class="small">${selectedVegStaff.length} staff · ${vegWeight.toFixed(1)} kg expected</div>
+            </div>
+            <p class="small">Calculated using ${vegHistory.length} of the latest available complete Veg Shift records. Historical average: ${vegRate.toFixed(2)} kg per staff-hour. The forecast allows for the planned team break.</p>
+        `;
+    } else if (vegWeight > 0 || selectedVegStaff.length > 0) {
+        $("forecastVegResults").innerHTML = !vegHistory.length
+            ? '<p class="small">No complete Veg Shift records are available yet, so a finish time cannot be estimated.</p>'
+            : '<p class="small">Enter an expected Veg weight and select at least one Veg staff member to calculate the finish time.</p>';
+    } else {
+        $("forecastVegResults").innerHTML = '<p class="small">Enter the expected Veg weight and select the staff to see the estimated finish time.</p>';
+    }
 
     // 13. DISPLAY LOADING RESULTS
 
