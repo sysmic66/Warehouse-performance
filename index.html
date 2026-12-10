@@ -647,7 +647,7 @@ Sign Out
 <h2>Report Period</h2>
 
 <label>Select Report</label>
-<select id="period" onchange="renderEntries(); renderShiftHistory(); renderVegShiftHistory()">
+<select id="period" onchange="updateReportPeriod()">
 <option value="daily">Daily</option>
 <option value="weekly">Weekly</option>
 <option value="monthly">Monthly</option>
@@ -3182,6 +3182,14 @@ function restoreRouteTimer() {
 
 // REPORT DATE FILTER
 
+function updateReportPeriod() {
+    const last30Mode = document.getElementById("period").value === "last30";
+    document.getElementById("filterDate").disabled = last30Mode;
+    renderEntries();
+    renderShiftHistory();
+    renderVegShiftHistory();
+}
+
 function getDateRange() {
     const selected = document.getElementById("filterDate").value;
     const period = document.getElementById("period").value;
@@ -3218,7 +3226,11 @@ function getDateRange() {
 
 function getMostRecentRecords(records, limit = 30) {
     return [...(Array.isArray(records) ? records : [])]
-        .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+        .sort((a, b) => {
+            const dateOrder = String(b.date || "").localeCompare(String(a.date || ""));
+            if (dateOrder !== 0) return dateOrder;
+            return (Number(b.id) || 0) - (Number(a.id) || 0);
+        })
         .slice(0, limit);
 }
 
