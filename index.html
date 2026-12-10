@@ -96,6 +96,27 @@ th { background: #183153; color: white; }
 .bad { color: #c62828; font-weight: bold; }
 .average { color: #666; font-weight: bold; }
 .rating-guide p { margin: 7px 0; }
+.forecast-staff-list {
+    max-height: 230px;
+    overflow-y: auto;
+    padding: 6px;
+    background: white;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+}
+.forecast-staff-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 2px;
+    margin: 0;
+    font-weight: normal;
+}
+.forecast-staff-option input {
+    width: auto;
+    margin: 0;
+    flex: 0 0 auto;
+}
 .admin-box,.loading-box {
     background: #f5f5f5;
     padding: 12px;
@@ -507,21 +528,19 @@ Sign Out
     <p class="small">The app will estimate the Freezer, Ambient and Chiller split using your previous picking records.</p>
 
     <h3>Picking Staff</h3>
+    <p class="small">Select the staff working in each area. Their individual recorded units-per-hour rate will be used. If someone has no history in that area, the store average will be used.</p>
     <div class="loading-grid">
         <div class="loading-box">
             <h3>Freezer</h3>
-            <label>Available Pickers</label>
-            <input type="number" id="forecastFreezerPickers" min="0" value="">
+            <div id="forecastFreezerStaff" class="forecast-staff-list"></div>
         </div>
         <div class="loading-box">
             <h3>Ambient</h3>
-            <label>Available Pickers</label>
-            <input type="number" id="forecastAmbientPickers" min="0" value="">
+            <div id="forecastAmbientStaff" class="forecast-staff-list"></div>
         </div>
         <div class="loading-box">
             <h3>Chiller</h3>
-            <label>Available Pickers</label>
-            <input type="number" id="forecastChillerPickers" min="0" value="">
+            <div id="forecastChillerStaff" class="forecast-staff-list"></div>
         </div>
     </div>
 
@@ -2307,6 +2326,52 @@ if (status) {
     });
 }
 
+function renderForecastStaffSelectors() {
+    ["Freezer", "Ambient", "Chiller"].forEach(area => {
+        const container = document.getElementById("forecast" + area + "Staff");
+        if (!container) return;
+
+        const selected = new Set(
+            Array.from(container.querySelectorAll('input[type="checkbox"]:checked'))
+                .map(input => input.value)
+        );
+
+        container.innerHTML = "";
+
+        if (!staffNames.length) {
+            const message = document.createElement("p");
+            message.className = "small";
+            message.textContent = "Staff list loading...";
+            container.appendChild(message);
+            return;
+        }
+
+        staffNames.forEach(name => {
+            const label = document.createElement("label");
+            label.className = "forecast-staff-option";
+
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.value = name;
+            checkbox.checked = selected.has(name);
+
+            const nameText = document.createElement("span");
+            nameText.textContent = name;
+
+            label.appendChild(checkbox);
+            label.appendChild(nameText);
+            container.appendChild(label);
+        });
+    });
+}
+
+function getForecastSelectedStaff(area) {
+    const container = document.getElementById("forecast" + area + "Staff");
+    if (!container) return [];
+    return Array.from(container.querySelectorAll('input[type="checkbox"]:checked'))
+        .map(input => input.value);
+}
+
 function renderPickerDropdown() {
     const dropdown = document.getElementById("pickerName");
 
@@ -2326,6 +2391,8 @@ function renderPickerDropdown() {
             dropdown.value = selected;
         }
     }
+
+    renderForecastStaffSelectors();
 
     ["vegStaff1", "vegStaff2"].forEach(id => {
         const vegDropdown = document.getElementById(id);
@@ -4501,9 +4568,6 @@ function calculateShiftForecast() {
     // 4. STAFF NUMBERS
 
     const staffFields = [
-        "forecastFreezerPickers",
-        "forecastAmbientPickers",
-        "forecastChillerPickers",
         "forecastFreezerLoaders",
         "forecastAmbientLoaders",
         "forecastExtraCount1",
@@ -4557,29 +4621,59 @@ function calculateShiftForecast() {
 
     const areas = ["Freezer", "Ambient", "Chiller"];
     const pickingForecast = {};
+    const staffPerformance = groupPickerEntries(
+        pickingRecords.filter(e => !e.isIndependentSiteTotal)
+    );
+
+    const selectedAcrossAreas = [];
 
     areas.forEach(area => {
+        const selected = getForecastSelectedStaff(area);
+        selected.forEach(name => selectedAcrossAreas.push({ name, area }));
+    });
 
-        const data = picking[area];
-        const share = data.units / historicalUnits;
-
-        const expectedUnits = totalExpectedUnits * share;
-
-        const hourlyRate = data.minutes > 0
-            ? data.units / data.minutes * 60
-            : 0;
-
-        const pickerCount = Number(
-            $("forecast" + area + "Pickers").value
+    const duplicateAssignments = selectedAcrossAreas
+        .filter((person, index, all) =>
+            all.findIndex(item => item.name.toLowerCase() === person.name.toLowerCase()) !== index
         );
 
-        let workMinutes;
+    if (duplicateAssignments.length) {
+        alert("Each staff member can only be assigned to one picking area.");
+        return;
+    }
 
+    areas.forEach(area => {
+        const data = picking[area];
+        const share = data.units / historicalUnits;
+        const expectedUnits = totalExpectedUnits * share;
+        const storeAverage = data.minutes > 0
+            ? data.units / data.minutes * 60
+            : 0;
+        const selectedStaff = getForecastSelectedStaff(area);
+
+        const staffRates = selectedStaff.map(name => {
+            const personalRecord = staffPerformance.find(person =>
+                person.name.toLowerCase() === name.toLowerCase() &&
+                person.building === area
+            );
+            return {
+                name,
+                rate: personalRecord && personalRecord.rate > 0
+                    ? personalRecord.rate
+                    : storeAverage,
+                usedStoreAverage: !(personalRecord && personalRecord.rate > 0)
+            };
+        });
+
+        const totalTeamRate = staffRates.reduce((sum, person) => sum + person.rate, 0);
+        const pickerCount = selectedStaff.length;
+        const hourlyRate = pickerCount > 0 ? totalTeamRate / pickerCount : 0;
+
+        let workMinutes;
         if (expectedUnits <= 0) {
             workMinutes = 0;
-        } else if (hourlyRate > 0 && pickerCount > 0) {
-            workMinutes =
-                expectedUnits / (hourlyRate * pickerCount) * 60;
+        } else if (totalTeamRate > 0) {
+            workMinutes = expectedUnits / totalTeamRate * 60;
         } else {
             workMinutes = Infinity;
         }
@@ -4588,7 +4682,9 @@ function calculateShiftForecast() {
             share,
             expectedUnits,
             hourlyRate,
+            totalTeamRate,
             pickerCount,
+            staffRates,
             workMinutes,
             finish: Number.isFinite(workMinutes)
                 ? addBreakToFinish(workMinutes)
@@ -5094,7 +5190,14 @@ $("forecastBreakResults").innerHTML = `
 
                 <br>
 
-                ${result.hourlyRate.toFixed(1)} units/hour per picker
+                ${result.totalTeamRate.toFixed(1)} combined units/hour
+
+                <br>
+
+                ${result.staffRates.map(person =>
+                    escapeHTML(person.name) + ": " + person.rate.toFixed(1) +
+                    (person.usedStoreAverage ? " (store average)" : " (personal average)")
+                ).join("<br>")}
 
                 <br>
 
