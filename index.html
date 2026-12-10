@@ -871,7 +871,7 @@ Sign Out
     <h2>Daily Store Unit Split</h2>
     <p class="small">Percentage of total daily units picked by each store.</p>
 
-    <h3>Main Store Split</h3>
+    <p class="small">Freezer, Ambient and Chiller show their share of the main store total. Milk, Veg and Mezz show separate unit totals and are not included in the main store total.</p>
     <div class="table-wrap">
         <table>
             <thead>
@@ -880,21 +880,14 @@ Sign Out
                     <th>Freezer</th>
                     <th>Ambient</th>
                     <th>Chiller</th>
-                    <th>Recorded Units</th>
-                    <th>Status</th>
+                    <th>Milk Units</th>
+                    <th>Veg Units</th>
+                    <th>Mezz Units</th>
+                    <th>Main Store Units</th>
+                    <th>Status / Admin Entry</th>
                 </tr>
             </thead>
             <tbody id="dailyStoreSplitResults"></tbody>
-        </table>
-    </div>
-    <h3>Additional Site Totals (separate from main split)</h3>
-    <p class="small">Milk, Veg and Mezz are recorded independently and do not affect the main store percentages or picker performance.</p>
-    <div class="table-wrap">
-        <table>
-            <thead><tr>
-                <th>Day / Date</th><th>Milk Units</th><th>Veg Units</th><th>Mezz Units</th><th>Status / Admin Entry</th>
-            </tr></thead>
-            <tbody id="dailyAdditionalSiteResults"></tbody>
         </table>
     </div>
 </div>
@@ -3967,11 +3960,11 @@ function showPickingRecordsView(view) {
 }
 function renderDailyStoreSplit(filtered) {
     const tbody = document.getElementById("dailyStoreSplitResults");
-    const additionalTbody = document.getElementById("dailyAdditionalSiteResults");
-    if (!tbody || !additionalTbody) return;
+    if (!tbody) return;
 
     const stores = ["Freezer", "Ambient", "Chiller"];
     const additionalSites = ["Milk", "Veg", "Mezz"];
+    const allSites = [...stores, ...additionalSites];
     const daily = {};
 
     filtered.forEach(entry => {
@@ -4026,8 +4019,7 @@ function renderDailyStoreSplit(filtered) {
 
     const dates = Object.keys(daily).sort((a, b) => b.localeCompare(a));
     if (dates.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6">No picking records for this period</td></tr>';
-        additionalTbody.innerHTML = '<tr><td colspan="5">No additional site totals for this period</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="9">No picking records for this period</td></tr>';
         return;
     }
 
@@ -4037,7 +4029,9 @@ function renderDailyStoreSplit(filtered) {
 
     tbody.innerHTML = dates.map(date => {
         const row = daily[date];
-        const missing = stores.filter(store => !row.recordedStores.has(store));
+        const missing = allSites.filter(site =>
+            stores.includes(site) ? !row.recordedStores.has(site) : !row.recordedAdditionalSites.has(site)
+        );
         const complete = missing.length === 0;
         const total = stores.reduce((sum, store) => sum + row[store], 0);
         const percentage = store => total > 0
@@ -4047,7 +4041,9 @@ function renderDailyStoreSplit(filtered) {
             if (!row.recordedStores.has(store)) {
                 return '<td style="background:#fff0df;color:#8a4b08;font-weight:bold;">MISSING</td>';
             }
-            if (!complete) return '<td>' + percentage(store) + '</td>';
+            if (!complete || missing.some(site => stores.includes(site))) {
+                return '<td>' + percentage(store) + '</td>';
+            }
 
             const values = [...new Set([row.Freezer, row.Ambient, row.Chiller])].sort((a, b) => b - a);
             const rank = values.indexOf(row[store]);
@@ -4059,11 +4055,11 @@ function renderDailyStoreSplit(filtered) {
             return '<td style="' + style + 'font-weight:bold;">' + percentage(store) + '</td>';
         };
 
-        const status = complete
-            ? '<span style="color:#28543a;font-weight:bold;">COMPLETE</span>'
-            : '<span style="color:#8a4b08;font-weight:bold;">INCOMPLETE — missing ' + missing.join(", ") + '</span>';
+        const additionalCell = site => row.recordedAdditionalSites.has(site)
+            ? '<td>' + row.additionalSites[site].toLocaleString("en-GB") + '</td>'
+            : '<td style="background:#fff0df;color:#8a4b08;font-weight:bold;">MISSING</td>';
 
-        const adjustmentButtons = (adminUnlocked && adminButtonsVisible)
+        const mainButtons = (adminUnlocked && adminButtonsVisible)
             ? stores.map(store => {
                 const hasLegacyTotal = Object.prototype.hasOwnProperty.call(row.overrides, store);
                 const hasAddition = row.hasAddition.has(store);
@@ -4076,31 +4072,22 @@ function renderDailyStoreSplit(filtered) {
                     handler + '\'>' + label + '</button>';
             }).join("") : "";
 
-        return '<tr><td>' + escapeHTML(formatDate(date)) + '</td>' +
-            splitCell("Freezer") + splitCell("Ambient") + splitCell("Chiller") +
-            '<td>' + total.toLocaleString("en-GB") + '</td><td>' + status +
-            '<div>' + adjustmentButtons + '</div></td></tr>';
-    }).join("");
-
-    additionalTbody.innerHTML = dates.map(date => {
-        const row = daily[date];
-        const missing = additionalSites.filter(site => !row.recordedAdditionalSites.has(site));
-        const complete = missing.length === 0;
-        const siteCell = site => row.recordedAdditionalSites.has(site)
-            ? '<td>' + row.additionalSites[site].toLocaleString("en-GB") + '</td>'
-            : '<td style="background:#fff0df;color:#8a4b08;font-weight:bold;">MISSING</td>';
-        const buttons = (adminUnlocked && adminButtonsVisible)
+        const additionalButtons = (adminUnlocked && adminButtonsVisible)
             ? additionalSites.map(site => {
                 const label = row.recordedAdditionalSites.has(site) ? "Edit " + site + " total" : "Add " + site + " total";
                 return '<button class="edit-button" style="margin:3px;padding:5px 8px;" onclick=\'setAdditionalSiteTotal("' +
                     date + '","' + site + '")\'>' + label + '</button>';
             }).join("") : "";
+
         const status = complete
             ? '<span style="color:#28543a;font-weight:bold;">COMPLETE</span>'
             : '<span style="color:#8a4b08;font-weight:bold;">INCOMPLETE — missing ' + missing.join(", ") + '</span>';
+
         return '<tr><td>' + escapeHTML(formatDate(date)) + '</td>' +
-            siteCell("Milk") + siteCell("Veg") + siteCell("Mezz") +
-            '<td>' + status + '<div>' + buttons + '</div></td></tr>';
+            splitCell("Freezer") + splitCell("Ambient") + splitCell("Chiller") +
+            additionalCell("Milk") + additionalCell("Veg") + additionalCell("Mezz") +
+            '<td>' + total.toLocaleString("en-GB") + '</td><td>' + status +
+            '<div>' + mainButtons + additionalButtons + '</div></td></tr>';
     }).join("");
 }
 
