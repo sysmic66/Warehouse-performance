@@ -1387,7 +1387,7 @@ function renderVegShiftHistory() {
             row.appendChild(cell);
         });
 
-        if (adminUnlocked) {
+        if (adminUnlocked && adminButtonsVisible) {
             const actionsCell = document.createElement("td");
 
             const editButton = document.createElement("button");
@@ -1949,7 +1949,7 @@ renderVanDetails();
         row.appendChild(weightCell);
         row.appendChild(unitsCell);
 
-        if (adminUnlocked) {
+        if (adminUnlocked && adminButtonsVisible) {
             const actions = document.createElement("td");
 
             const editButton = document.createElement("button");
