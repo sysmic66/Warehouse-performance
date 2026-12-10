@@ -4518,8 +4518,41 @@ function calculateShiftForecast() {
         return;
     }
 
-    if (!loadingRecords.length) {
-        alert("There are no historical loading records available.");
+    // Use route performance records from the 30 days ending on the forecast date.
+    const forecastEndDate = new Date(date + "T12:00:00");
+    const forecastStartDate = new Date(forecastEndDate);
+    forecastStartDate.setDate(forecastStartDate.getDate() - 29);
+    const dateKey = d =>
+        d.getFullYear() + "-" +
+        String(d.getMonth() + 1).padStart(2, "0") + "-" +
+        String(d.getDate()).padStart(2, "0");
+    const routeStartDate = dateKey(forecastStartDate);
+    const routeEndDate = dateKey(forecastEndDate);
+    const recentRouteRecords = (Array.isArray(routeLoadingEntries) ? routeLoadingEntries : [])
+        .filter(record => record.date >= routeStartDate && record.date <= routeEndDate);
+
+    const routeLoadingStats = {
+        Frozen: { routes: 0, labourMinutes: 0, elapsedMinutes: 0 },
+        Ambient: { routes: 0, labourMinutes: 0, elapsedMinutes: 0 }
+    };
+
+    recentRouteRecords.forEach(record => {
+        ["Frozen", "Ambient"].forEach(area => {
+            const detail = record[area === "Frozen" ? "frozen" : "ambient"];
+            if (!detail) return;
+            const minutes = Number(detail.minutes);
+            const loaders = Number(detail.loaders);
+            if (minutes > 0 && loaders > 0) {
+                const stats = routeLoadingStats[area];
+                stats.routes++;
+                stats.labourMinutes += minutes * loaders;
+                stats.elapsedMinutes += minutes;
+            }
+        });
+    });
+
+    if (!routeLoadingStats.Frozen.routes || !routeLoadingStats.Ambient.routes) {
+        alert("The last 30 days of Route Performance records need completed Freezer and Ambient timings before the forecast can calculate loading.");
         return;
     }
 
@@ -4741,25 +4774,16 @@ const ambientShare = 1;
         }
     });
 
-    // Freezer baseline: the whole four-person team averages 3.5 minutes per van.
-    // Convert this to a per-loader hourly rate so the forecast scales with the
-    // number of Freezer loaders entered (e.g. 3 staff take longer than 4).
-    const freezerBaselineTeamSize = 4;
-    const freezerMinutesPerVanForWholeTeam = 3.5;
-    const frozenRate =
-        60 / (freezerMinutesPerVanForWholeTeam * freezerBaselineTeamSize);
+    // Derive per-loader speed from actual route timers and actual loader counts.
+    const frozenRate = routeLoadingStats.Frozen.labourMinutes > 0
+        ? 60 * routeLoadingStats.Frozen.routes / routeLoadingStats.Frozen.labourMinutes
+        : 0;
+    const ambientRate = routeLoadingStats.Ambient.labourMinutes > 0
+        ? 60 * routeLoadingStats.Ambient.routes / routeLoadingStats.Ambient.labourMinutes
+        : 0;
 
-    // Ambient baseline: the whole six-person team averages 8 minutes per van.
-    // Convert this to a per-loader hourly rate so the forecast scales as
-    // Ambient staff join or leave the loading team.
-    const ambientBaselineTeamSize = 6;
-    const ambientMinutesPerVanForWholeTeam = 8;
-    const ambientRate =
-        60 / (ambientMinutesPerVanForWholeTeam * ambientBaselineTeamSize);
-
-    if (expectedAmbientVans > 0 && ambientRate <= 0) {
-
-        alert("Historical loading speed is missing for a required area.");
+    if (frozenRate <= 0 || ambientRate <= 0) {
+        alert("Route Performance does not contain usable loading times for both sites in the last 30 days.");
         return;
     }
 
@@ -4893,9 +4917,7 @@ function simulateRollingLoading(
 
     // Chiller pickers join Ambient when Chiller picking finishes.
 
-    const chillerCount = Number(
-        $("forecastChillerPickers").value
-    );
+    const chillerCount = getForecastSelectedStaff("Chiller").length;
 
     if (chillerCount > 0) {
 
@@ -5225,6 +5247,8 @@ $("forecastBreakResults").innerHTML = `
             <br>
 
             ${(frozenRate * freezerLoaders).toFixed(2)} predicted vans per hour
+            <br>
+            Past 30-day average: ${(routeLoadingStats.Frozen.elapsedMinutes / routeLoadingStats.Frozen.routes).toFixed(1)} min/van across ${routeLoadingStats.Frozen.routes} routes
 
             <br>
 
@@ -5249,6 +5273,8 @@ $("forecastBreakResults").innerHTML = `
             <br>
 
             ${(ambientRate * ambientLoaders).toFixed(2)} predicted vans per hour
+            <br>
+            Past 30-day average: ${(routeLoadingStats.Ambient.elapsedMinutes / routeLoadingStats.Ambient.routes).toFixed(1)} min/van across ${routeLoadingStats.Ambient.routes} routes
 
             <br>
 
