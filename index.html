@@ -859,7 +859,7 @@ Sign Out
 <thead><tr>
 <th>Date</th><th>Picker</th><th>Store</th><th>Routes</th>
 <th>Units</th><th>Minutes</th><th>Avg Mins/Route</th>
-<th>Avg Units/Route</th><th>Units/Hour</th>
+<th>Avg Units/Route</th><th>Units/Hour</th><th>Rating</th>
 <th id="deleteHeading" class="hidden">Actions</th>
 </tr></thead>
 <tbody id="resultsTable"></tbody>
@@ -1238,7 +1238,7 @@ const sortedHistory = (range
     if (sortedHistory.length === 0) {
         tbody.innerHTML = `
             <tr>
-                <td colspan="${(adminUnlocked && adminButtonsVisible) ? 10 : 9}">
+                <td colspan="${(adminUnlocked && adminButtonsVisible) ? 11 : 10}">
                     No shift history recorded.
                 </td>
             </tr>
@@ -4289,6 +4289,12 @@ const sorted = [...personFiltered].sort((a, b) =>
         results.innerHTML = sorted.map(e => {
             const routes = Number(e.routes);
             const rate = getRate(e);
+            const storeAverage = e.building === "Freezer" ? freezerAverage
+                : e.building === "Ambient" ? ambientAverage
+                : e.building === "Chiller" ? chillerAverage : 0;
+            const rating = storeAverage > 0
+                ? getPerformanceRating((rate - storeAverage) / storeAverage * 100)
+                : { label: "No average", className: "average" };
 
             const deleteCell = (adminUnlocked && adminButtonsVisible)
                 ? `<td>
@@ -4308,6 +4314,7 @@ const sorted = [...personFiltered].sort((a, b) =>
                 <td>${routes > 0 ? (e.minutes / routes).toFixed(1) : 0}</td>
                 <td>${routes > 0 ? (e.units / routes).toFixed(1) : 0}</td>
                 <td>${rate.toFixed(1)}</td>
+                <td class="${rating.className}">${rating.label}</td>
                 ${deleteCell}
             </tr>`;
         }).join("");
