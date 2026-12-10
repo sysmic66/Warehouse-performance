@@ -630,6 +630,9 @@ Sign Out
     <label>Total Weight Handled (kg)</label>
     <input type="number" id="historyWeight" min="0" step="0.01" placeholder="e.g. 85000">
 
+    <label>Total Units Picked</label>
+    <input type="number" id="historyUnits" min="0" step="1" placeholder="e.g. 125000">
+
     <label>Planned Staff</label>
     <input type="number" id="historyPlannedStaff" min="0" step="1" placeholder="e.g. 25">
 
@@ -665,6 +668,7 @@ Sign Out
 <th>Day / Shift Date</th>
 <th>Routes</th>
 <th>Total Weight (kg)</th>
+<th>Total Units</th>
 <th>Planned Staff</th>
 <th>Actual Staff</th>
 <th>Break</th>
@@ -1203,7 +1207,7 @@ const sortedHistory = (range
     if (sortedHistory.length === 0) {
         tbody.innerHTML = `
             <tr>
-                <td colspan="${adminUnlocked ? 9 : 8}">
+                <td colspan="${adminUnlocked ? 10 : 9}">
                     No shift history recorded.
                 </td>
             </tr>
@@ -1237,6 +1241,7 @@ const sortedHistory = (range
             displayDate,
             entry.routes ?? "",
             Number(entry.weight || 0).toLocaleString(),
+            entry.totalUnits == null ? "" : Number(entry.totalUnits).toLocaleString(),
             entry.plannedStaff ?? "",
             entry.actualStaff ?? "",
             `${entry.breakStart || ""} (${entry.breakDuration || ""} mins)`,
@@ -1531,6 +1536,7 @@ async function addShiftHistory() {
     const date = document.getElementById("historyDate").value;
     const routes = Number(document.getElementById("historyRoutes").value);
     const weight = Number(document.getElementById("historyWeight").value);
+    const totalUnits = Number(document.getElementById("historyUnits").value);
     const plannedStaff = Number(document.getElementById("historyPlannedStaff").value);
     const actualStaff = Number(document.getElementById("historyActualStaff").value);
     const breakStart = document.getElementById("historyBreakStart").value;
@@ -1542,6 +1548,7 @@ async function addShiftHistory() {
         !date ||
         !Number.isInteger(routes) || routes < 0 ||
         !Number.isFinite(weight) || weight < 0 ||
+        !Number.isInteger(totalUnits) || totalUnits < 0 ||
         !Number.isInteger(plannedStaff) || plannedStaff < 0 ||
         !Number.isInteger(actualStaff) || actualStaff < 0 ||
         !breakStart ||
@@ -1558,6 +1565,7 @@ async function addShiftHistory() {
         date,
         routes,
         weight,
+        totalUnits,
         plannedStaff,
         actualStaff,
         breakStart,
@@ -1575,6 +1583,7 @@ async function addShiftHistory() {
 
         document.getElementById("historyRoutes").value = "";
         document.getElementById("historyWeight").value = "";
+        document.getElementById("historyUnits").value = "";
         document.getElementById("historyPlannedStaff").value = "";
         document.getElementById("historyActualStaff").value = "";
         document.getElementById("historyBreakStart").value = "";
@@ -1616,6 +1625,9 @@ async function editShiftHistory(id) {
     const weight = prompt("Total weight handled (kg):", entry.weight);
     if (weight === null) return;
 
+    const totalUnits = prompt("Total units picked:", entry.totalUnits ?? "");
+    if (totalUnits === null) return;
+
     const plannedStaff = prompt("Planned staff:", entry.plannedStaff);
     if (plannedStaff === null) return;
 
@@ -1638,6 +1650,7 @@ async function editShiftHistory(id) {
         date: date.trim(),
         routes: Number(routes),
         weight: Number(weight),
+        totalUnits: Number(totalUnits),
         plannedStaff: Number(plannedStaff),
         actualStaff: Number(actualStaff),
         breakStart: breakStart.trim(),
@@ -1650,6 +1663,7 @@ async function editShiftHistory(id) {
         !updated.date ||
         !Number.isInteger(updated.routes) || updated.routes < 0 ||
         !Number.isFinite(updated.weight) || updated.weight < 0 ||
+        !Number.isInteger(updated.totalUnits) || updated.totalUnits < 0 ||
         !Number.isInteger(updated.plannedStaff) || updated.plannedStaff < 0 ||
         !Number.isInteger(updated.actualStaff) || updated.actualStaff < 0 ||
         !updated.breakStart ||
