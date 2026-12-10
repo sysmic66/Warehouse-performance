@@ -895,6 +895,11 @@ Sign Out
 
 <div id="adminUnlockedArea" class="hidden">
 <p class="good">Admin Mode Unlocked</p>
+<div class="admin-box">
+    <h3>Admin Button Display</h3>
+    <p class="small">Hide or show the Edit, Delete and other admin-only action buttons across the app. This does not change admin permissions.</p>
+    <button type="button" class="secondary" id="adminButtonsToggle" onclick="toggleAdminButtons()">Hide Admin Buttons</button>
+</div>
 
 <div class="admin-box">
     <h3>Manage Staff</h3>
@@ -944,9 +949,35 @@ const auth = firebase.auth();
 const db = firebase.firestore();
 
 let adminUnlocked = false;
+let adminButtonsVisible = localStorage.getItem("adminButtonsVisible") !== "false";
 let currentUser = null;
 
 const ADMIN_UID = "INfIWLQPeBPpPbhQW1DKnkJv3Wr2";
+
+function toggleAdminButtons() {
+    if (!adminUnlocked) return;
+    adminButtonsVisible = !adminButtonsVisible;
+    localStorage.setItem("adminButtonsVisible", String(adminButtonsVisible));
+
+    const button = document.getElementById("adminButtonsToggle");
+    if (button) button.textContent = adminButtonsVisible
+        ? "Hide Admin Buttons"
+        : "Show Admin Buttons";
+
+    renderShiftHistory();
+    renderVegShiftHistory();
+    renderVanDetails();
+    renderLoading();
+    renderRouteLoading();
+    renderEntries();
+}
+
+function updateAdminButtonsToggle() {
+    const button = document.getElementById("adminButtonsToggle");
+    if (button) button.textContent = adminButtonsVisible
+        ? "Hide Admin Buttons"
+        : "Show Admin Buttons";
+}
 
 
 let entries = [];
@@ -1188,7 +1219,7 @@ function renderShiftHistory() {
     if (!tbody) return;
 
     if (actionsHeading) {
-        actionsHeading.classList.toggle("hidden", !adminUnlocked);
+        actionsHeading.classList.toggle("hidden", !(adminUnlocked && adminButtonsVisible));
     }
 
     const range = getDateRange();
@@ -1207,7 +1238,7 @@ const sortedHistory = (range
     if (sortedHistory.length === 0) {
         tbody.innerHTML = `
             <tr>
-                <td colspan="${adminUnlocked ? 10 : 9}">
+                <td colspan="${(adminUnlocked && adminButtonsVisible) ? 10 : 9}">
                     No shift history recorded.
                 </td>
             </tr>
@@ -1255,7 +1286,7 @@ const sortedHistory = (range
             row.appendChild(cell);
         });
 
-        if (adminUnlocked) {
+        if (adminUnlocked && adminButtonsVisible) {
             const actionsCell = document.createElement("td");
 
             const editButton = document.createElement("button");
@@ -1294,7 +1325,7 @@ function renderVegShiftHistory() {
     if (sortedEntries.length === 0) {
         tbody.innerHTML = `
             <tr>
-                <td colspan="${adminUnlocked ? 9 : 8}">
+                <td colspan="${(adminUnlocked && adminButtonsVisible) ? 9 : 8}">
                     No Veg Shift records recorded.
                 </td>
             </tr>
@@ -1883,7 +1914,7 @@ renderVanDetails();
     results.innerHTML = "";
 
     if (deleteHeading) {
-        deleteHeading.classList.toggle("hidden", !adminUnlocked);
+        deleteHeading.classList.toggle("hidden", !(adminUnlocked && adminButtonsVisible));
     }
 
     const records = [...vanDetailsEntries].sort((a, b) => {
@@ -3139,14 +3170,14 @@ const sorted = [...filtered].sort((a, b) =>
 
 
     document.getElementById("loadingDeleteHeading").classList.toggle(
-        "hidden", !adminUnlocked
+        "hidden", !(adminUnlocked && adminButtonsVisible)
     );
 
     const tbody = document.getElementById("loadingResults");
 
     if (sorted.length === 0) {
         tbody.innerHTML =
-            `<tr><td colspan="${adminUnlocked ? 8 : 7}">No loading records for this period</td></tr>`;
+            `<tr><td colspan="${(adminUnlocked && adminButtonsVisible) ? 8 : 7}">No loading records for this period</td></tr>`;
         return;
     }
 
@@ -3157,7 +3188,7 @@ const sorted = [...filtered].sort((a, b) =>
         const vansPerHour = Number(e.minutes) > 0
             ? Number(e.vans) / Number(e.minutes) * 60 : 0;
 
-        const deleteCell = adminUnlocked
+        const deleteCell = (adminUnlocked && adminButtonsVisible)
             ? `<td>
                 <button class="edit-button" onclick="editLoading('${String(e.id)}')">Edit</button>
                 <button class="danger" onclick="deleteLoading('${String(e.id)}')">Delete</button>
@@ -3223,7 +3254,7 @@ function renderRouteLoading() {
         ambientAverage.toFixed(1) + " min";
 
     document.getElementById("routeDeleteHeading").classList.toggle(
-        "hidden", !adminUnlocked
+        "hidden", !(adminUnlocked && adminButtonsVisible)
     );
 
     const sorted = [...filtered].sort((a, b) => {
@@ -3242,7 +3273,7 @@ function renderRouteLoading() {
 
     if (sorted.length === 0) {
         tbody.innerHTML =
-            `<tr><td colspan="${adminUnlocked ? 6 : 5}">No route records for this period</td></tr>`;
+            `<tr><td colspan="${(adminUnlocked && adminButtonsVisible) ? 6 : 5}">No route records for this period</td></tr>`;
         return;
     }
 
@@ -3276,7 +3307,7 @@ function renderRouteLoading() {
                </td>`
             : "";
 
-                const totalsAction = hasFrozen && hasAmbient
+                const totalsAction = hasFrozen && hasAmbient && adminUnlocked && adminButtonsVisible
             ? `<button class="edit-button" onclick="editRouteTotals('${String(e.id)}')">${e.totalWeightKg != null ? "Update Totals" : "Add Totals"}</button>`
             : "Available when both sites complete";
 
@@ -3804,6 +3835,7 @@ showAppTab("dashboard");
 
         if (adminUnlocked) {
             adminArea.classList.remove("hidden");
+            updateAdminButtonsToggle();
             document.getElementById("adminMessage").textContent =
                 "Administrator access enabled.";
         } else {
@@ -4020,7 +4052,7 @@ function renderDailyStoreSplit(filtered) {
             : '<span style="color:#8a4b08;font-weight:bold;">INCOMPLETE — missing ' +
                 missing.join(", ") + '</span>';
 
-        const adjustmentButtons = adminUnlocked
+        const adjustmentButtons = (adminUnlocked && adminButtonsVisible)
             ? stores.map(store => {
                 const hasLegacyTotal = Object.prototype.hasOwnProperty.call(row.overrides, store);
                 const hasAddition = row.hasAddition.has(store);
