@@ -4711,16 +4711,6 @@ function calculateShiftForecast() {
         selected.forEach(name => selectedAcrossAreas.push({ name, area }));
     });
 
-    const duplicateAssignments = selectedAcrossAreas
-        .filter((person, index, all) =>
-            all.findIndex(item => item.name.toLowerCase() === person.name.toLowerCase()) !== index
-        );
-
-    if (duplicateAssignments.length) {
-        alert("Each staff member can only be assigned to one picking area.");
-        return;
-    }
-
     const extraPickingGroups = [];
     const extraAssignments = [];
     for (let i = 1; i <= 3; i++) {
@@ -4735,19 +4725,14 @@ function calculateShiftForecast() {
                 alert("Please enter the joining time for Additional Picking Group " + i);
                 return;
             }
-            names.forEach(name => extraAssignments.push({ name, area, group: i }));
+            names.forEach(name => extraAssignments.push({
+                name,
+                area,
+                group: i,
+                time: shiftOffset(time)
+            }));
             extraPickingGroups.push({ names, area, time: shiftOffset(time) });
         }
-    }
-
-    const allPickerAssignments = selectedAcrossAreas.concat(extraAssignments);
-    const duplicatePickerNames = allPickerAssignments
-        .filter((person, index, all) =>
-            all.findIndex(item => item.name.toLowerCase() === person.name.toLowerCase()) !== index
-        );
-    if (duplicatePickerNames.length) {
-        alert("Each picker can only be assigned once, either at shift start or in a later joining group.");
-        return;
     }
 
     function calculatePickingFinish(expectedUnits, initialRate, area, storeAverage) {
@@ -4837,6 +4822,43 @@ function calculateShiftForecast() {
             extraPickerCount
         };
     });
+
+    // A picker may move to another area, but their work periods must not overlap.
+    const pickerAssignments = selectedAcrossAreas.map(person => ({
+        name: person.name,
+        area: person.area,
+        start: 0
+    })).concat(extraAssignments.map(person => ({
+        name: person.name,
+        area: person.area,
+        start: person.time
+    })));
+
+    const assignmentsByPicker = {};
+    pickerAssignments.forEach(person => {
+        const key = person.name.toLowerCase();
+        if (!assignmentsByPicker[key]) assignmentsByPicker[key] = [];
+        assignmentsByPicker[key].push({
+            ...person,
+            finish: pickingForecast[person.area].finish
+        });
+    });
+
+    for (const assignments of Object.values(assignmentsByPicker)) {
+        assignments.sort((a, b) => a.start - b.start);
+        for (let i = 1; i < assignments.length; i++) {
+            const previous = assignments[i - 1];
+            const next = assignments[i];
+            if (previous.finish > next.start + 0.000001) {
+                alert(
+                    previous.name + " is assigned to " + previous.area +
+                    " until " + formatForecastTime(previous.finish) +
+                    " and cannot join " + next.area + " until that area is finished."
+                );
+                return;
+            }
+        }
+    }
 
     const freezerFinish = pickingForecast.Freezer.finish;
     const ambientFinish = pickingForecast.Ambient.finish;
