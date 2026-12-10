@@ -4129,8 +4129,8 @@ document.getElementById("topAmbientPicker").textContent =
 document.getElementById("topChillerPicker").textContent =
     topChiller ? topChiller.name + " (" + topChiller.rate.toFixed(1) + ")" : "-";
     const freezerAverage = getStoreAverage(pickerRecords, "Freezer");
-    const ambientAverage = getStoreAverage(filtered, "Ambient");
-    const chillerAverage = getStoreAverage(filtered, "Chiller");
+    const ambientAverage = getStoreAverage(pickerRecords, "Ambient");
+    const chillerAverage = getStoreAverage(pickerRecords, "Chiller");
 
     document.getElementById("freezerAverage").textContent = freezerAverage.toFixed(1);
     document.getElementById("ambientAverage").textContent = ambientAverage.toFixed(1);
@@ -4146,7 +4146,7 @@ document.getElementById("topChillerPicker").textContent =
         "chillerLeaderboard", chillerAverage);
 
     const personSelect = document.getElementById("pickerPersonFilter");
-let personFiltered = filtered;
+let personFiltered = pickerRecords;
 
 if (personSelect) {
     const selectedPerson = personSelect.value;
