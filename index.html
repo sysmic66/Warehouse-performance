@@ -545,11 +545,11 @@ Sign Out
     </div>
 
     <h3>Additional Staff Joining Picking</h3>
-    <p class="small">Add pickers who join after the shift has started. Their area’s store-average pick rate is added from their joining time.</p>
+    <p class="small">Select the actual staff joining later, choose their picking area and set when they become available. Their own historical rate will be used, with the store average as a fallback.</p>
     <div class="loading-grid">
-        <div class="loading-box"><h3>Additional Picking Group 1</h3><label>Number of Pickers</label><input type="number" id="forecastPickingExtraCount1" min="0" value=""><label>Picking Area</label><select id="forecastPickingExtraArea1"><option value="Freezer">Freezer</option><option value="Ambient">Ambient</option><option value="Chiller">Chiller</option></select><label>Available From</label><input type="time" id="forecastPickingExtraTime1" value="23:00"></div>
-        <div class="loading-box"><h3>Additional Picking Group 2</h3><label>Number of Pickers</label><input type="number" id="forecastPickingExtraCount2" min="0" value=""><label>Picking Area</label><select id="forecastPickingExtraArea2"><option value="Freezer">Freezer</option><option value="Ambient">Ambient</option><option value="Chiller">Chiller</option></select><label>Available From</label><input type="time" id="forecastPickingExtraTime2" value="00:00"></div>
-        <div class="loading-box"><h3>Additional Picking Group 3</h3><label>Number of Pickers</label><input type="number" id="forecastPickingExtraCount3" min="0" value=""><label>Picking Area</label><select id="forecastPickingExtraArea3"><option value="Freezer">Freezer</option><option value="Ambient">Ambient</option><option value="Chiller">Chiller</option></select><label>Available From</label><input type="time" id="forecastPickingExtraTime3" value="01:00"></div>
+        <div class="loading-box"><h3>Additional Picking Group 1</h3><label>Picking Area</label><select id="forecastPickingExtraArea1"><option value="Freezer">Freezer</option><option value="Ambient">Ambient</option><option value="Chiller">Chiller</option></select><label>Available From</label><input type="time" id="forecastPickingExtraTime1" value="23:00"><div id="forecastPickingExtraStaff1" class="forecast-staff-list"></div></div>
+        <div class="loading-box"><h3>Additional Picking Group 2</h3><label>Picking Area</label><select id="forecastPickingExtraArea2"><option value="Freezer">Freezer</option><option value="Ambient">Ambient</option><option value="Chiller">Chiller</option></select><label>Available From</label><input type="time" id="forecastPickingExtraTime2" value="00:00"><div id="forecastPickingExtraStaff2" class="forecast-staff-list"></div></div>
+        <div class="loading-box"><h3>Additional Picking Group 3</h3><label>Picking Area</label><select id="forecastPickingExtraArea3"><option value="Freezer">Freezer</option><option value="Ambient">Ambient</option><option value="Chiller">Chiller</option></select><label>Available From</label><input type="time" id="forecastPickingExtraTime3" value="01:00"><div id="forecastPickingExtraStaff3" class="forecast-staff-list"></div></div>
     </div>
 
     <h3>Loading Staff</h3>
@@ -2371,6 +2371,40 @@ function renderForecastStaffSelectors() {
             container.appendChild(label);
         });
     });
+
+    for (let group = 1; group <= 3; group++) {
+        const container = document.getElementById("forecastPickingExtraStaff" + group);
+        if (!container) continue;
+        const selected = new Set(
+            Array.from(container.querySelectorAll('input[type="checkbox"]:checked'))
+                .map(input => input.value)
+        );
+        container.innerHTML = "";
+        if (!staffNames.length) {
+            const message = document.createElement("p");
+            message.className = "small";
+            message.textContent = "Staff list loading...";
+            container.appendChild(message);
+            continue;
+        }
+        const heading = document.createElement("p");
+        heading.className = "small";
+        heading.textContent = "Select joining pickers";
+        container.appendChild(heading);
+        staffNames.forEach(name => {
+            const label = document.createElement("label");
+            label.className = "forecast-staff-option";
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.value = name;
+            checkbox.checked = selected.has(name);
+            const nameText = document.createElement("span");
+            nameText.textContent = name;
+            label.appendChild(checkbox);
+            label.appendChild(nameText);
+            container.appendChild(label);
+        });
+    }
 }
 
 function getForecastSelectedStaff(area) {
@@ -4617,10 +4651,7 @@ function calculateShiftForecast() {
         "forecastAmbientLoaders",
         "forecastExtraCount1",
         "forecastExtraCount2",
-        "forecastExtraCount3",
-        "forecastPickingExtraCount1",
-        "forecastPickingExtraCount2",
-        "forecastPickingExtraCount3"
+        "forecastExtraCount3"
     ];
 
     for (const id of staffFields) {
@@ -4691,24 +4722,48 @@ function calculateShiftForecast() {
     }
 
     const extraPickingGroups = [];
+    const extraAssignments = [];
     for (let i = 1; i <= 3; i++) {
-        const count = Number($("forecastPickingExtraCount" + i).value);
         const area = $("forecastPickingExtraArea" + i).value;
         const time = $("forecastPickingExtraTime" + i).value;
-        if (count > 0) {
+        const container = $("forecastPickingExtraStaff" + i);
+        const names = container
+            ? Array.from(container.querySelectorAll('input[type="checkbox"]:checked')).map(input => input.value)
+            : [];
+        if (names.length) {
             if (!time) {
                 alert("Please enter the joining time for Additional Picking Group " + i);
                 return;
             }
-            extraPickingGroups.push({ count, area, time: shiftOffset(time) });
+            names.forEach(name => extraAssignments.push({ name, area, group: i }));
+            extraPickingGroups.push({ names, area, time: shiftOffset(time) });
         }
+    }
+
+    const allPickerAssignments = selectedAcrossAreas.concat(extraAssignments);
+    const duplicatePickerNames = allPickerAssignments
+        .filter((person, index, all) =>
+            all.findIndex(item => item.name.toLowerCase() === person.name.toLowerCase()) !== index
+        );
+    if (duplicatePickerNames.length) {
+        alert("Each picker can only be assigned once, either at shift start or in a later joining group.");
+        return;
     }
 
     function calculatePickingFinish(expectedUnits, initialRate, area, storeAverage) {
         if (expectedUnits <= 0) return { finish: 0, addedPickers: 0 };
         const groups = extraPickingGroups.filter(group => group.area === area);
         const events = [];
-        groups.forEach(group => events.push({ time: group.time, rate: group.count * storeAverage, count: group.count }));
+        groups.forEach(group => {
+            const groupRate = group.names.reduce((sum, name) => {
+                const personal = staffPerformance.find(person =>
+                    person.name.toLowerCase() === name.toLowerCase() &&
+                    person.building === area
+                );
+                return sum + (personal && personal.rate > 0 ? personal.rate : storeAverage);
+            }, 0);
+            events.push({ time: group.time, rate: groupRate, count: group.names.length });
+        });
         events.push({ time: breakStart, isBreak: true }, { time: breakEnd, isBreak: false });
         events.sort((a, b) => a.time - b.time);
 
