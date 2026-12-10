@@ -4748,7 +4748,11 @@ function simulateRollingLoading(
 
     const events = [];
 
-    // Independent loading start events.\n    if (freezerStart > start) events.push({ time: freezerStart, type: "freezerStart" });\n    if (ambientStart > start) events.push({ time: ambientStart, type: "ambientStart" });\n\n    // Break events.
+    // Independent loading start events.
+    if (freezerStart > start) events.push({ time: freezerStart, type: "freezerStart" });
+    if (ambientStart > start) events.push({ time: ambientStart, type: "ambientStart" });
+
+    // Break events.
 
     if (breakDuration > 0) {
 
@@ -4825,7 +4829,11 @@ function simulateRollingLoading(
 
             const event = events[eventIndex];
 
-            if (event.type === "freezerStart") freezerStarted = true;\n\n            if (event.type === "ambientStart") ambientStarted = true;\n\n            if (event.type === "breakStart") {
+            if (event.type === "freezerStart") freezerStarted = true;
+
+            if (event.type === "ambientStart") ambientStarted = true;
+
+            if (event.type === "breakStart") {
                 paused = true;
             }
 
@@ -5041,7 +5049,8 @@ const overallCompletion = Math.max(
 
 const timelineEvents = [
     { time: 0, label: "Shift starts", detail: "Picking begins" },
-    { time: freezerLoadingStart, label: "Freezer loading starts", detail: loadingMode === "afterPicking" ? "Freezer picking complete" : "Planned loading start" },\n    { time: ambientLoadingStart, label: "Ambient loading can start", detail: loadingMode === "afterPicking" ? "Ambient picking complete; vans arrive from Freezer" : "Planned loading start; vans arrive from Freezer" },
+    { time: freezerLoadingStart, label: "Freezer loading starts", detail: loadingMode === "afterPicking" ? "Freezer picking complete" : "Planned loading start" },
+    { time: ambientLoadingStart, label: "Ambient loading can start", detail: loadingMode === "afterPicking" ? "Ambient picking complete; vans arrive from Freezer" : "Planned loading start; vans arrive from Freezer" },
     { time: freezerFinish, label: "Freezer picking finishes", detail: "Freezer picking complete" },
     { time: ambientFinish, label: "Ambient picking finishes", detail: "Ambient picking complete" },
     { time: chillerFinish, label: "Chiller picking finishes", detail: "Chiller pickers join Ambient loading" },
