@@ -4262,7 +4262,8 @@ function renderEntries() {
     const pickerRecords = filtered.filter(e => !e.isStoreTotalAdjustment && !e.isIndependentSiteTotal);
 
     const totalRoutes = pickerRecords.reduce((sum, e) => sum + Number(e.routes), 0);
-    const totalUnits = filtered.reduce((sum, e) => sum + Number(e.units), 0);
+    const totalUnits = filtered.filter(e => !e.isIndependentSiteTotal)
+        .reduce((sum, e) => sum + Number(e.units), 0);
     const totalMinutes = pickerRecords.reduce((sum, e) => sum + Number(e.minutes), 0);
 
     const overallRate = totalMinutes > 0
