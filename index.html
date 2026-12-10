@@ -873,6 +873,13 @@ Sign Out
     <select id="pickerPersonFilter" onchange="renderEntries()">
         <option value="">All Staff</option>
     </select>
+    <label for="pickerStoreFilter" style="margin-left:12px;"><strong>Filter by Store:</strong></label>
+    <select id="pickerStoreFilter" onchange="renderEntries()">
+        <option value="">All Stores</option>
+        <option value="Freezer">Freezer</option>
+        <option value="Ambient">Ambient</option>
+        <option value="Chiller">Chiller</option>
+    </select>
   </div>
   </div>
 <div class="section">
@@ -4526,6 +4533,25 @@ if (personSelect) {
     }
 }
 
+const storeSelect = document.getElementById("pickerStoreFilter");
+if (storeSelect) {
+    const selectedStore = storeSelect.value;
+    const stores = ["Freezer", "Ambient", "Chiller"];
+    storeSelect.innerHTML = '<option value="">All Stores</option>';
+    stores.forEach(store => {
+        const option = document.createElement("option");
+        option.value = store;
+        option.textContent = store;
+        storeSelect.appendChild(option);
+    });
+    storeSelect.value = stores.includes(selectedStore) ? selectedStore : "";
+    if (storeSelect.value) {
+        personFiltered = personFiltered.filter(
+            e => String(e.building || "").trim() === storeSelect.value
+        );
+    }
+}
+
 const sorted = [...personFiltered].sort((a, b) =>
     b.date.localeCompare(a.date)
 );
@@ -4538,7 +4564,7 @@ const sorted = [...personFiltered].sort((a, b) =>
 
     if (sorted.length === 0) {
         results.innerHTML =
-            `<tr><td colspan="${(adminUnlocked && adminButtonsVisible) ? 10 : 9}">No records found for this person and period</td></tr>`;
+            `<tr><td colspan="${(adminUnlocked && adminButtonsVisible) ? 10 : 9}">No records found for the selected person, store and period</td></tr>`;
     } else {
         results.innerHTML = sorted.map(e => {
             const routes = Number(e.routes);
@@ -4557,8 +4583,11 @@ const sorted = [...personFiltered].sort((a, b) =>
                    </td>`
                 : "";
 
+            const storeRowColour = e.building === "Freezer" ? "#e3f2fd"
+                : e.building === "Ambient" ? "#fff3e0"
+                : e.building === "Chiller" ? "#fff9c4" : "";
             return `
-            <tr>
+            <tr style="${storeRowColour ? "background:" + storeRowColour + ";" : ""}">
                 <td>${escapeHTML(e.date)}</td>
                 <td>${escapeHTML(e.name)}</td>
                 <td>${escapeHTML(e.building || "Unassigned")}</td>
