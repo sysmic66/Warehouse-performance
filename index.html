@@ -4518,41 +4518,45 @@ function calculateShiftForecast() {
         return;
     }
 
-    // Use route performance records from the 30 days ending on the forecast date.
-    const forecastEndDate = new Date(date + "T12:00:00");
-    const forecastStartDate = new Date(forecastEndDate);
-    forecastStartDate.setDate(forecastStartDate.getDate() - 29);
-    const dateKey = d =>
-        d.getFullYear() + "-" +
-        String(d.getMonth() + 1).padStart(2, "0") + "-" +
-        String(d.getDate()).padStart(2, "0");
-    const routeStartDate = dateKey(forecastStartDate);
-    const routeEndDate = dateKey(forecastEndDate);
-    const recentRouteRecords = (Array.isArray(routeLoadingEntries) ? routeLoadingEntries : [])
-        .filter(record => record.date >= routeStartDate && record.date <= routeEndDate);
-
+    // Use the 30 most recent completed Route Performance records for each site.
+    const allRouteRecords = Array.isArray(routeLoadingEntries) ? routeLoadingEntries : [];
     const routeLoadingStats = {
         Frozen: { routes: 0, labourMinutes: 0, elapsedMinutes: 0 },
         Ambient: { routes: 0, labourMinutes: 0, elapsedMinutes: 0 }
     };
 
-    recentRouteRecords.forEach(record => {
-        ["Frozen", "Ambient"].forEach(area => {
-            const detail = record[area === "Frozen" ? "frozen" : "ambient"];
-            if (!detail) return;
-            const minutes = Number(detail.minutes);
-            const loaders = Number(detail.loaders);
-            if (minutes > 0 && loaders > 0) {
-                const stats = routeLoadingStats[area];
-                stats.routes++;
-                stats.labourMinutes += minutes * loaders;
-                stats.elapsedMinutes += minutes;
-            }
+    ["Frozen", "Ambient"].forEach(area => {
+        const field = area === "Frozen" ? "frozen" : "ambient";
+        const completed = allRouteRecords
+            .map(record => {
+                const detail = record[field];
+                if (!detail) return null;
+                const minutes = Number(detail.minutes);
+                const loaders = Number(detail.loaders);
+                if (!detail.finishedAt || !(minutes > 0) || !(loaders > 0)) return null;
+                const completedAt = Date.parse(detail.finishedAt);
+                const recordDate = Date.parse((record.date || "") + "T00:00:00");
+                return {
+                    minutes,
+                    loaders,
+                    sortTime: Number.isFinite(completedAt) ? completedAt :
+                        (Number.isFinite(recordDate) ? recordDate : 0)
+                };
+            })
+            .filter(Boolean)
+            .sort((a, b) => b.sortTime - a.sortTime)
+            .slice(0, 30);
+
+        const stats = routeLoadingStats[area];
+        completed.forEach(item => {
+            stats.routes++;
+            stats.labourMinutes += item.minutes * item.loaders;
+            stats.elapsedMinutes += item.minutes;
         });
     });
 
     if (!routeLoadingStats.Frozen.routes || !routeLoadingStats.Ambient.routes) {
-        alert("The last 30 days of Route Performance records need completed Freezer and Ambient timings before the forecast can calculate loading.");
+        alert("The forecast needs completed Freezer and Ambient Route Performance records. It will use up to the 30 most recent completed records for each site.");
         return;
     }
 
