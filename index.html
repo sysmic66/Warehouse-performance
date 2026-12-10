@@ -4696,6 +4696,81 @@ function calculateShiftForecast() {
         return;
     }
 
+    // Build complete daily site splits, including full-total corrections
+    // and additional units, then select up to 30 recent records for this weekday.
+    const dailySplits = {};
+    (Array.isArray(entries) ? entries : []).forEach(record => {
+        const date = record.date;
+        if (!date || record.isIndependentSiteTotal) return;
+        const area = record.building;
+        if (!["Freezer", "Ambient", "Chiller"].includes(area)) return;
+
+        if (!dailySplits[date]) {
+            dailySplits[date] = {
+                Freezer: 0, Ambient: 0, Chiller: 0,
+                recorded: new Set(), overrides: {}, additions: {}
+            };
+        }
+        const day = dailySplits[date];
+        const units = Number(record.units) || 0;
+
+        if (record.isStoreTotalAdjustment) {
+            day.overrides[area] = units;
+            day.recorded.add(area);
+        } else if (record.isStoreUnitAddition) {
+            day.additions[area] = (day.additions[area] || 0) + units;
+            day.recorded.add(area);
+        } else {
+            day[area] += units;
+            day.recorded.add(area);
+        }
+    });
+
+    const completeDailySplits = Object.entries(dailySplits).map(([date, day]) => {
+        ["Freezer", "Ambient", "Chiller"].forEach(area => {
+            if (Object.prototype.hasOwnProperty.call(day.overrides, area)) {
+                day[area] = day.overrides[area];
+            }
+            day[area] += day.additions[area] || 0;
+        });
+        const total = day.Freezer + day.Ambient + day.Chiller;
+        return { date, day, total };
+    }).filter(item =>
+        item.day.recorded.size === 3 && item.total > 0
+    ).sort((a, b) => b.date.localeCompare(a.date));
+
+    if (!completeDailySplits.length) {
+        alert("There are no complete daily Freezer, Ambient and Chiller split records available.");
+        return;
+    }
+
+    const forecastWeekday = new Date(date + "T12:00:00").getDay();
+    const weekdayRecords = completeDailySplits.filter(item =>
+        new Date(item.date + "T12:00:00").getDay() === forecastWeekday
+    );
+    const splitRecordsUsed = (weekdayRecords.length ? weekdayRecords : completeDailySplits).slice(0, 30);
+    const splitUsedWeekdayFallback = weekdayRecords.length === 0;
+
+    const siteShares = {
+        Freezer: 0,
+        Ambient: 0,
+        Chiller: 0
+    };
+    splitRecordsUsed.forEach(item => {
+        ["Freezer", "Ambient", "Chiller"].forEach(area => {
+            siteShares[area] += item.day[area] / item.total;
+        });
+    });
+    ["Freezer", "Ambient", "Chiller"].forEach(area => {
+        siteShares[area] /= splitRecordsUsed.length;
+    });
+
+    const splitDescription = splitUsedWeekdayFallback
+        ? "No complete records for this weekday; using the latest " + splitRecordsUsed.length + " complete daily splits across all weekdays."
+        : "Based on the latest " + splitRecordsUsed.length + " complete " +
+            new Date(date + "T12:00:00").toLocaleDateString("en-GB", { weekday: "long" }) +
+            " daily splits.";
+
     const totalExpectedUnits = routes * unitsPerRoute;
 
     const areas = ["Freezer", "Ambient", "Chiller"];
@@ -4779,7 +4854,7 @@ function calculateShiftForecast() {
 
     areas.forEach(area => {
         const data = picking[area];
-        const share = data.units / historicalUnits;
+        const share = siteShares[area];
         const expectedUnits = totalExpectedUnits * share;
         const storeAverage = data.minutes > 0
             ? data.units / data.minutes * 60
@@ -5367,7 +5442,9 @@ $("forecastBreakResults").innerHTML = `
         `;
     });
 
-    $("forecastPickingResults").innerHTML = pickingHTML;
+    $("forecastPickingResults").innerHTML =
+        '<p class="small">' + escapeHTML(splitDescription) +
+        ' Each site percentage is averaged across those daily records.</p>' + pickingHTML;
 
     // 13. DISPLAY LOADING RESULTS
 
