@@ -108,8 +108,9 @@ th { background: #183153; color: white; }
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 7px 2px;
-    margin: 0;
+    padding: 7px 6px;
+    margin: 3px 0;
+    border-radius: 5px;
     font-weight: normal;
 }
 .forecast-staff-option input {
@@ -2335,9 +2336,16 @@ if (status) {
 }
 
 function renderForecastStaffSelectors() {
+    const areaColours = {
+        Freezer: "#e3f2fd",
+        Ambient: "#fff3e0",
+        Chiller: "#e8f5e9"
+    };
+
     ["Freezer", "Ambient", "Chiller"].forEach(area => {
         const container = document.getElementById("forecast" + area + "Staff");
         if (!container) return;
+        container.style.backgroundColor = areaColours[area];
 
         const selected = new Set(
             Array.from(container.querySelectorAll('input[type="checkbox"]:checked'))
@@ -2357,6 +2365,7 @@ function renderForecastStaffSelectors() {
         staffNames.forEach(name => {
             const label = document.createElement("label");
             label.className = "forecast-staff-option";
+            label.style.backgroundColor = areaColours[area];
 
             const checkbox = document.createElement("input");
             checkbox.type = "checkbox";
@@ -2375,6 +2384,19 @@ function renderForecastStaffSelectors() {
     for (let group = 1; group <= 3; group++) {
         const container = document.getElementById("forecastPickingExtraStaff" + group);
         if (!container) continue;
+        const areaSelect = document.getElementById("forecastPickingExtraArea" + group);
+        const selectedArea = areaSelect ? areaSelect.value : "Freezer";
+        container.style.backgroundColor = areaColours[selectedArea] || areaColours.Freezer;
+        if (areaSelect && !areaSelect.dataset.colourHandler) {
+            areaSelect.addEventListener("change", () => {
+                const colour = areaColours[areaSelect.value] || areaColours.Freezer;
+                container.style.backgroundColor = colour;
+                container.querySelectorAll(".forecast-staff-option").forEach(option => {
+                    option.style.backgroundColor = colour;
+                });
+            });
+            areaSelect.dataset.colourHandler = "true";
+        }
         const selected = new Set(
             Array.from(container.querySelectorAll('input[type="checkbox"]:checked'))
                 .map(input => input.value)
@@ -2394,6 +2416,7 @@ function renderForecastStaffSelectors() {
         staffNames.forEach(name => {
             const label = document.createElement("label");
             label.className = "forecast-staff-option";
+            label.style.backgroundColor = areaColours[selectedArea] || areaColours.Freezer;
             const checkbox = document.createElement("input");
             checkbox.type = "checkbox";
             checkbox.value = name;
