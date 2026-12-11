@@ -532,15 +532,15 @@ Sign Out
     <p class="small">Select the staff working in each area. Their individual recorded units-per-hour rate will be used. If someone has no history in that area, the store average will be used.</p>
     <div class="loading-grid">
         <div class="loading-box">
-            <h3>Freezer</h3>
+            <h3>Freezer <span id="forecastFreezerCount" class="small">0 staff</span></h3>
             <div id="forecastFreezerStaff" class="forecast-staff-list"></div>
         </div>
         <div class="loading-box">
-            <h3>Ambient</h3>
+            <h3>Ambient <span id="forecastAmbientCount" class="small">0 staff</span></h3>
             <div id="forecastAmbientStaff" class="forecast-staff-list"></div>
         </div>
         <div class="loading-box">
-            <h3>Chiller</h3>
+            <h3>Chiller <span id="forecastChillerCount" class="small">0 staff</span></h3>
             <div id="forecastChillerStaff" class="forecast-staff-list"></div>
         </div>
     </div>
@@ -2328,6 +2328,17 @@ if (status) {
     });
 }
 
+function updateForecastPickingCounts() {
+    ["Freezer", "Ambient", "Chiller"].forEach(area => {
+        const container = document.getElementById("forecast" + area + "Staff");
+        const count = container
+            ? container.querySelectorAll('input[type="checkbox"]:checked').length
+            : 0;
+        const display = document.getElementById("forecast" + area + "Count");
+        if (display) display.textContent = count + " staff";
+    });
+}
+
 function renderForecastStaffSelectors() {
     const areaColours = {
         Freezer: "#e3f2fd",
@@ -2364,6 +2375,7 @@ function renderForecastStaffSelectors() {
             checkbox.type = "checkbox";
             checkbox.value = name;
             checkbox.checked = selected.has(name);
+            checkbox.addEventListener("change", updateForecastPickingCounts);
 
             const nameText = document.createElement("span");
             nameText.textContent = name;
@@ -2373,6 +2385,8 @@ function renderForecastStaffSelectors() {
             container.appendChild(label);
         });
     });
+
+    updateForecastPickingCounts();
 
     const vegContainer = document.getElementById("forecastVegStaff");
     if (vegContainer) {
