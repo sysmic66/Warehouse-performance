@@ -4597,8 +4597,31 @@ if (last30Mode) {
 }
 
 const sorted = [...personFiltered].sort((a, b) =>
-    b.date.localeCompare(a.date)
+    String(b.date || "").localeCompare(String(a.date || ""))
 );
+
+// Compare each displayed picker against all staff in the same store
+// over the exact date window covered by the displayed records.
+let ratingComparisonRecords = pickerRecords;
+if (last30Mode && sorted.length) {
+    const comparisonDates = sorted
+        .map(e => String(e.date || ""))
+        .filter(Boolean)
+        .sort();
+    const firstComparisonDate = comparisonDates[0];
+    const lastComparisonDate = comparisonDates[comparisonDates.length - 1];
+
+    ratingComparisonRecords = pickerFilterSource.filter(e => {
+        const date = String(e.date || "");
+        return date >= firstComparisonDate && date <= lastComparisonDate;
+    });
+}
+
+const ratingStoreAverages = {
+    Freezer: getStoreAverage(ratingComparisonRecords, "Freezer"),
+    Ambient: getStoreAverage(ratingComparisonRecords, "Ambient"),
+    Chiller: getStoreAverage(ratingComparisonRecords, "Chiller")
+};
 
     document.getElementById("deleteHeading").classList.toggle(
         "hidden", !(adminUnlocked && adminButtonsVisible)
@@ -4613,9 +4636,7 @@ const sorted = [...personFiltered].sort((a, b) =>
         results.innerHTML = sorted.map(e => {
             const routes = Number(e.routes);
             const rate = getRate(e);
-            const storeAverage = e.building === "Freezer" ? freezerAverage
-                : e.building === "Ambient" ? ambientAverage
-                : e.building === "Chiller" ? chillerAverage : 0;
+            const storeAverage = ratingStoreAverages[e.building] || 0;
             const rating = storeAverage > 0
                 ? getPerformanceRating((rate - storeAverage) / storeAverage * 100)
                 : { label: "No average", className: "average" };
