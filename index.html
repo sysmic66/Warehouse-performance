@@ -835,7 +835,9 @@ Sign Out
 <th>Shift Date</th>
 <th>Route</th>
 <th>Freezer Time</th>
+<th>Freezer Finish</th>
 <th>Ambient Time</th>
+<th>Ambient Finish</th>
 <th>Total Weight (kg)</th>
 <th>Total Units</th>
 <th>Status</th>
@@ -3532,7 +3534,7 @@ function renderRouteLoading() {
 
     if (sorted.length === 0) {
         tbody.innerHTML =
-            `<tr><td colspan="${(adminUnlocked && adminButtonsVisible) ? 6 : 5}">No route records for this period</td></tr>`;
+            `<tr><td colspan="${10 + (adminUnlocked ? 1 : 0)}">No route records for this period</td></tr>`;
         return;
     }
 
@@ -3554,6 +3556,10 @@ function renderRouteLoading() {
 
         const hasFrozen = frozenMinutes !== null && Number.isFinite(frozenMinutes);
         const hasAmbient = ambientMinutes !== null && Number.isFinite(ambientMinutes);
+        const frozenFinishedAt = e.frozen?.finishedAt || (e.area === "Frozen" ? e.finishedAt : null);
+        const ambientFinishedAt = e.ambient?.finishedAt || (e.area === "Ambient" ? e.finishedAt : null);
+        const frozenFinishTime = frozenFinishedAt ? formatClock(frozenFinishedAt) : "-";
+        const ambientFinishTime = ambientFinishedAt ? formatClock(ambientFinishedAt) : "-";
 
         const status = hasFrozen && hasAmbient
             ? "Both sites complete"
@@ -3575,7 +3581,9 @@ function renderRouteLoading() {
             <td>${escapeHTML(formatRecordDate(e.date))}</td>
             <td>${escapeHTML(e.routeNumber)}</td>
             <td>${hasFrozen ? frozenMinutes.toFixed(1) + " min" : "Pending"}</td>
+            <td>${frozenFinishTime}</td>
             <td>${hasAmbient ? ambientMinutes.toFixed(1) + " min" : "Pending"}</td>
+            <td>${ambientFinishTime}</td>
             <td>${e.totalWeightKg != null ? Number(e.totalWeightKg).toLocaleString() : "-"}</td>
             <td>${e.totalUnits != null ? Number(e.totalUnits).toLocaleString() : "-"}</td>
             <td>${status}</td>
