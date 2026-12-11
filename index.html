@@ -651,7 +651,7 @@ Sign Out
 <option value="daily">Daily</option>
 <option value="weekly">Weekly</option>
 <option value="monthly">Monthly</option>
-<option value="last30">Last 30 Records</option>
+<option value="last30">Last 30 Days</option>
 </select>
 
 <label>Select Date</label>
@@ -1281,7 +1281,7 @@ function renderShiftHistory() {
     const period = document.getElementById("period").value;
 
 const sortedHistory = (period === "last30"
-    ? getMostRecentRecords(shiftHistoryEntries)
+    ? getLast30DaysRecords(shiftHistoryEntries)
     : range
         ? shiftHistoryEntries.filter(e =>
             e.date >= range.start && e.date <= range.end
@@ -1358,7 +1358,7 @@ function renderVegShiftHistory() {
     const period = document.getElementById("period").value;
     const range = getDateRange();
     const sortedEntries = period === "last30"
-        ? getMostRecentRecords(vegShiftEntries)
+        ? getLast30DaysRecords(vegShiftEntries)
         : range
             ? vegShiftEntries.filter(e => e.date >= range.start && e.date <= range.end)
                 .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
@@ -3223,22 +3223,42 @@ function getDateRange() {
     };
 }
 
-function getMostRecentRecords(records, limit = 30) {
+function getLast30DaysRange() {
+    const today = new Date();
+    today.setHours(12, 0, 0, 0);
+    const start = new Date(today);
+    start.setDate(start.getDate() - 29);
+
+    function formatDate(date) {
+        const year = date.getFullYear();
+        const month = String(date.getMonth() + 1).padStart(2, "0");
+        const day = String(date.getDate()).padStart(2, "0");
+        return `${year}-${month}-${day}`;
+    }
+
+    return { start: formatDate(start), end: formatDate(today) };
+}
+
+function getLast30DaysRecords(records) {
+    const range = getLast30DaysRange();
     return [...(Array.isArray(records) ? records : [])]
+        .filter(record => {
+            const date = String(record.date || "");
+            return date >= range.start && date <= range.end;
+        })
         .sort((a, b) => {
             const dateOrder = String(b.date || "").localeCompare(String(a.date || ""));
             if (dateOrder !== 0) return dateOrder;
             return (Number(b.id) || 0) - (Number(a.id) || 0);
-        })
-        .slice(0, limit);
+        });
 }
 
 function getPeriodEntries() {
     const period = document.getElementById("period").value;
     if (period === "last30") {
         document.getElementById("periodDescription").textContent =
-            "Each report shows its 30 most recent records (or all available if fewer). Picker filters show the selected person and store\u2019s own latest records; Daily Store Split shows the latest 30 dates.";
-        return getMostRecentRecords(entries);
+            "Showing all records from the last 30 calendar days, including records from the previous month where needed. Staff and store filters use the same date window.";
+        return getLast30DaysRecords(entries);
     }
 
     const range = getDateRange();
@@ -3254,7 +3274,7 @@ function getPeriodEntries() {
 
 function getPeriodLoading() {
     if (document.getElementById("period").value === "last30") {
-        return getMostRecentRecords(loadingEntries);
+        return getLast30DaysRecords(loadingEntries);
     }
     const range = getDateRange();
     if (!range) return [];
@@ -3265,7 +3285,7 @@ function getPeriodLoading() {
 
 function getPeriodRouteLoading() {
     if (document.getElementById("period").value === "last30") {
-        return getMostRecentRecords(routeLoadingEntries);
+        return getLast30DaysRecords(routeLoadingEntries);
     }
     const range = getDateRange();
     if (!range) return [];
@@ -4254,7 +4274,8 @@ function renderDailyStoreSplit(filtered) {
 
     let dates = Object.keys(daily).sort((a, b) => b.localeCompare(a));
     if (document.getElementById("period").value === "last30") {
-        dates = dates.slice(0, 30);
+        const range = getLast30DaysRange();
+        dates = dates.filter(date => date >= range.start && date <= range.end);
     }
     if (dates.length === 0) {
         tbody.innerHTML = '<tr><td colspan="9">No picking records for this period</td></tr>';
@@ -4590,7 +4611,7 @@ if (storeSelect) {
 }
 
 if (last30Mode) {
-    personFiltered = getMostRecentRecords(personFiltered);
+    personFiltered = getLast30DaysRecords(personFiltered);
 }
 
 const sorted = [...personFiltered].sort((a, b) =>
@@ -4600,18 +4621,8 @@ const sorted = [...personFiltered].sort((a, b) =>
 // Compare each displayed picker against all staff in the same store
 // over the exact date window covered by the displayed records.
 let ratingComparisonRecords = pickerRecords;
-if (last30Mode && sorted.length) {
-    const comparisonDates = sorted
-        .map(e => String(e.date || ""))
-        .filter(Boolean)
-        .sort();
-    const firstComparisonDate = comparisonDates[0];
-    const lastComparisonDate = comparisonDates[comparisonDates.length - 1];
-
-    ratingComparisonRecords = pickerFilterSource.filter(e => {
-        const date = String(e.date || "");
-        return date >= firstComparisonDate && date <= lastComparisonDate;
-    });
+if (last30Mode) {
+    ratingComparisonRecords = getLast30DaysRecords(pickerFilterSource);
 }
 
 const ratingStoreAverages = {
@@ -4664,7 +4675,7 @@ const ratingStoreAverages = {
             </tr>`;
         }).join("");
     }
-    renderDailyStoreSplit(document.getElementById("period").value === "last30" ? entries : filtered);
+    renderDailyStoreSplit(document.getElementById("period").value === "last30" ? getLast30DaysRecords(entries) : filtered);
     renderLoading();
     renderRouteLoading();
 }
