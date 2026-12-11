@@ -1305,24 +1305,7 @@ const sortedHistory = (period === "last30"
     sortedHistory.forEach(entry => {
         const row = document.createElement("tr");
 
-        let displayDate = entry.date || "";
-
-        if (entry.date) {
-            const parts = entry.date.split("-");
-            if (parts.length === 3) {
-                const date = new Date(
-                    Number(parts[0]),
-                    Number(parts[1]) - 1,
-                    Number(parts[2])
-                );
-
-                const day = date.toLocaleDateString("en-GB", {
-                    weekday: "long"
-                });
-
-                displayDate = `${day} ${entry.date}`;
-            }
-        }
+        const displayDate = formatRecordDate(entry.date);
 
         const values = [
             displayDate,
@@ -1405,31 +1388,13 @@ function renderVegShiftHistory() {
 
     if (busiestDay) {
         busiestDay.textContent =
-            `Busiest day by weight: ${busiest.date || ""} — ${Number(busiest.weight || 0).toLocaleString()} kg`;
+            `Busiest day by weight: ${formatRecordDate(busiest.date)} — ${Number(busiest.weight || 0).toLocaleString()} kg`;
     }
 
     sortedEntries.forEach(entry => {
         const row = document.createElement("tr");
 
-        let displayDate = entry.date || "";
-
-        if (entry.date) {
-            const parts = entry.date.split("-");
-
-            if (parts.length === 3) {
-                const date = new Date(
-                    Number(parts[0]),
-                    Number(parts[1]) - 1,
-                    Number(parts[2])
-                );
-
-                const day = date.toLocaleDateString("en-GB", {
-                    weekday: "long"
-                });
-
-                displayDate = `${day} ${entry.date}`;
-            }
-        }
+        const displayDate = formatRecordDate(entry.date);
 
         const values = [
             displayDate,
@@ -2007,7 +1972,7 @@ renderVanDetails();
         const row = document.createElement("tr");
 
         const dateCell = document.createElement("td");
-        dateCell.textContent = record.date || "";
+        dateCell.textContent = formatRecordDate(record.date);
 
         const areaCell = document.createElement("td");
         areaCell.textContent = record.area || "";
@@ -2647,6 +2612,26 @@ function removeStaffAt(index) {
 }
 
 // DATE HELPERS
+
+// Keep dates stored as ISO (YYYY-MM-DD) for reliable filtering and sorting.
+// Display every record date in UK format with the weekday.
+function formatRecordDate(value) {
+    const raw = String(value || "").trim();
+    const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return raw;
+
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const date = new Date(year, month - 1, day);
+    const ukDate = [
+        String(day).padStart(2, "0"),
+        String(month).padStart(2, "0"),
+        String(year)
+    ].join("/");
+
+    return date.toLocaleDateString("en-GB", { weekday: "long" }) + " " + ukDate;
+}
 
 function todayString() {
     const today = new Date();
@@ -3437,7 +3422,7 @@ const sorted = [...filtered].sort((a, b) =>
 
         return `
         <tr>
-            <td>${escapeHTML(e.date)}</td>
+            <td>${escapeHTML(formatRecordDate(e.date))}</td>
             <td>${escapeHTML(e.area)}</td>
             <td>${e.loaders}</td>
             <td>${e.vans}</td>
@@ -3553,7 +3538,7 @@ function renderRouteLoading() {
 
         return `
         <tr>
-            <td>${escapeHTML(e.date)}</td>
+            <td>${escapeHTML(formatRecordDate(e.date))}</td>
             <td>${escapeHTML(e.routeNumber)}</td>
             <td>${hasFrozen ? frozenMinutes.toFixed(1) + " min" : "Pending"}</td>
             <td>${hasAmbient ? ambientMinutes.toFixed(1) + " min" : "Pending"}</td>
@@ -4262,9 +4247,7 @@ function renderDailyStoreSplit(filtered) {
         return;
     }
 
-    const formatDate = date => new Date(date + "T12:00:00").toLocaleDateString("en-GB", {
-        weekday: "long", day: "numeric", month: "short", year: "numeric"
-    });
+    const formatDate = formatRecordDate;
 
     tbody.innerHTML = dates.map(date => {
         const row = daily[date];
@@ -4653,7 +4636,7 @@ const ratingStoreAverages = {
                 : e.building === "Chiller" ? "#fff9c4" : "";
             return `
             <tr style="${storeRowColour ? "background:" + storeRowColour + ";" : ""}">
-                <td>${escapeHTML(e.date)}</td>
+                <td>${escapeHTML(formatRecordDate(e.date))}</td>
                 <td>${escapeHTML(e.name)}</td>
                 <td>${escapeHTML(e.building || "Unassigned")}</td>
                 <td>${routes}</td>
