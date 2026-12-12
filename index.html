@@ -3534,7 +3534,7 @@ function renderRouteLoading() {
 
     if (sorted.length === 0) {
         tbody.innerHTML =
-            `<tr><td colspan="${10 + (adminUnlocked ? 1 : 0)}">No route records for this period</td></tr>`;
+            `<tr><td colspan="${10 + (adminUnlocked && adminButtonsVisible ? 1 : 0)}">No route records for this period</td></tr>`;
         return;
     }
 
@@ -3565,7 +3565,7 @@ function renderRouteLoading() {
             ? "Both sites complete"
             : "Waiting for other site";
 
-        const deleteCell = adminUnlocked
+        const deleteCell = adminUnlocked && adminButtonsVisible
             ? `<td>
                 <button class="edit-button" onclick="editRouteLoading('${String(e.id)}')">Edit</button>
                 <button class="danger" onclick="deleteRouteLoading('${String(e.id)}')">Delete</button>
