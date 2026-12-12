@@ -3572,9 +3572,16 @@ function renderRouteLoading() {
                </td>`
             : "";
 
-                const totalsAction = hasFrozen && hasAmbient && adminUnlocked && adminButtonsVisible
-            ? `<button class="edit-button" onclick="editRouteTotals('${String(e.id)}')">${e.totalWeightKg != null ? "Update Totals" : "Add Totals"}</button>`
-            : "Available when both sites complete";
+        const totalsComplete = e.totalWeightKg != null && e.totalUnits != null;
+        const totalsAction = totalsComplete
+            ? (hasFrozen && hasAmbient && adminUnlocked && adminButtonsVisible
+                ? '<span style="color:#28543a;font-weight:bold;">COMPLETE</span> <button class="edit-button" onclick="editRouteTotals(\'' + String(e.id) + '\')">Update Totals</button>'
+                : '<span style="color:#28543a;font-weight:bold;">COMPLETE</span>')
+            : hasFrozen && hasAmbient
+                ? (adminUnlocked && adminButtonsVisible
+                    ? `<button class="edit-button" onclick="editRouteTotals('${String(e.id)}')">Add Totals</button>`
+                    : "Awaiting totals")
+                : "Available when both sites complete";
 
         return `
         <tr>
