@@ -4298,9 +4298,13 @@ function renderDailyStoreSplit(filtered) {
             stores.includes(site) ? !row.recordedStores.has(site) : !row.recordedAdditionalSites.has(site)
         );
         const complete = missing.length === 0;
-        const total = stores.reduce((sum, store) => sum + row[store], 0);
-        const percentage = store => total > 0
-            ? (row[store] / total * 100).toFixed(1) + "%" : "0.0%";
+        const mainStoreTotal = stores.reduce((sum, store) => sum + row[store], 0);
+        const total = mainStoreTotal + additionalSites.reduce(
+            (sum, site) => sum + (row.recordedAdditionalSites.has(site) ? row.additionalSites[site] : 0),
+            0
+        );
+        const percentage = store => mainStoreTotal > 0
+            ? (row[store] / mainStoreTotal * 100).toFixed(1) + "%" : "0.0%";
 
         const splitCell = store => {
             if (!row.recordedStores.has(store)) {
