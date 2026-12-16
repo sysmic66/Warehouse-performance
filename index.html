@@ -180,6 +180,14 @@ th { background: #183153; color: white; }
     margin: 0;
     border-radius: 0 6px 6px 0;
 }
+.timer-route-destination {
+    font-size: clamp(26px, 5vw, 36px);
+    line-height: 1.15;
+    font-weight: 800;
+    color: #183153;
+    overflow-wrap: anywhere;
+    margin: 12px 0 4px;
+}
 .timer-status {
     font-weight: bold;
     margin-bottom: 8px;
@@ -430,6 +438,7 @@ Sign Out
 
     <div class="timer-box freezer-timer-box">
         <div class="timer-status" id="frozenTimerStatus">Ready to start</div>
+        <div class="timer-route-destination hidden" id="frozenTimerDestination"></div>
         <div class="timer-display" id="frozenTimerDisplay">00:00:00</div>
 
         <button class="freezer-button" id="startFrozenRouteButton"
@@ -465,6 +474,7 @@ Sign Out
 
     <div class="timer-box ambient-timer-box">
         <div class="timer-status" id="ambientTimerStatus">Ready to start</div>
+        <div class="timer-route-destination hidden" id="ambientTimerDestination"></div>
         <div class="timer-display" id="ambientTimerDisplay">00:00:00</div>
 
         <button class="ambient-button" id="startAmbientRouteButton"
@@ -2799,6 +2809,7 @@ function getRouteTimerElements(area) {
             loaders: document.getElementById(prefix + "RouteLoaders"),
             status: document.getElementById(prefix + "TimerStatus"),
             display: document.getElementById(prefix + "TimerDisplay"),
+            destination: document.getElementById(prefix + "TimerDestination"),
             start: document.getElementById("start" + buttonPrefix + "RouteButton"),
             finish: document.getElementById("finish" + buttonPrefix + "RouteButton"),
             details: document.getElementById(prefix + "ActiveRouteDetails"),
@@ -3098,9 +3109,17 @@ function updateRouteTimerDisplay(area) {
     elements.display.textContent = formatDuration(elapsed);
     elements.status.textContent = "LOADING IN PROGRESS";
 
+    const destination = routeDestinationName(activeTimer.routeNumber);
+    if (elements.destination) {
+        if (elements.destination.textContent !== destination) {
+            elements.destination.textContent = destination;
+        }
+        elements.destination.classList.remove("hidden");
+    }
+
     elements.details.textContent =
-        area + " | Route " + activeTimer.routeNumber + " – " +
-        routeDestinationName(activeTimer.routeNumber) +
+        area + " | Route " + activeTimer.routeNumber +
+        (elements.destination ? "" : " – " + destination) +
         " | " + activeTimer.loaders + " loader(s) | Started " +
         formatClock(activeTimer.startedAt);
 }
@@ -3145,6 +3164,11 @@ function updateRouteTimerButtons(area) {
     elements.start.classList.toggle("hidden", running);
     elements.finish.classList.toggle("hidden", !running);
     elements.finish.disabled = false;
+
+    if (elements.destination && !running) {
+        elements.destination.textContent = "";
+        elements.destination.classList.add("hidden");
+    }
 
     if (!running && elements.details) {
         elements.details.textContent = "No route currently being timed.";
