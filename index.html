@@ -447,48 +447,6 @@ Sign Out
 
 
 
-<div class="section">
-<h2>Van Loading Records</h2>
-<p class="small">Enter Frozen and Ambient loading separately. Record actual loading minutes, excluding breaks.</p>
-
-<label>Loading Date</label>
-<input type="date" id="loadingDate">
-
-<div class="loading-grid">
-
-<div class="loading-box">
-<h3>Frozen Loading</h3>
-
-<label>Number of Loaders</label>
-<input type="number" id="frozenLoaders" min="1" step="1" placeholder="e.g. 4">
-
-<label>Number of Vans Loaded</label>
-<input type="number" id="frozenVans" min="1" step="1" placeholder="e.g. 20">
-
-<label>Total Loading Time (minutes)</label>
-<input type="number" id="frozenMinutes" min="1" step="1" placeholder="e.g. 120">
-
-<button onclick="addLoading('Frozen')">Save Frozen Loading</button>
-</div>
-
-<div class="loading-box">
-<h3>Ambient Loading</h3>
-
-<label>Number of Loaders</label>
-<input type="number" id="ambientLoaders" min="1" step="1" placeholder="e.g. 5">
-
-<label>Number of Vans Loaded</label>
-<input type="number" id="ambientVans" min="1" step="1" placeholder="e.g. 25">
-
-<label>Total Loading Time (minutes)</label>
-<input type="number" id="ambientMinutes" min="1" step="1" placeholder="e.g. 150">
-
-<button onclick="addLoading('Ambient')">Save Ambient Loading</button>
-</div>
-
-</div>
-</div>
-
 <div class="section hidden">
     <h2>Shift Planner Forecast</h2>
     <p class="small">Plan workload, staffing and expected shift completion.</p>
@@ -2671,7 +2629,6 @@ function todayString() {
 document.getElementById("entryDate").value = shiftDateString();
     document.getElementById("vegDate").value = shiftDateString();
 document.getElementById("filterDate").value = shiftDateString();
-document.getElementById("loadingDate").value = shiftDateString();
     document.getElementById("frozenRouteDate").value = shiftDateString();
 document.getElementById("ambientRouteDate").value = shiftDateString();
     document.getElementById("forecastDate").value = shiftDateString();
@@ -2749,52 +2706,6 @@ function addPicker() {
             alert("Could not save picker record: " + error.message);
         });
 }
-
-// MANUAL LOADING RECORD
-
-
-function addLoading(area) {
-    const date = document.getElementById("loadingDate").value;
-    const prefix = area.toLowerCase();
-
-    const loaders = Number(document.getElementById(prefix + "Loaders").value);
-    const vans = Number(document.getElementById(prefix + "Vans").value);
-    const minutes = Number(document.getElementById(prefix + "Minutes").value);
-
-    if (!date || !loaders || !vans || !minutes ||
-        loaders < 1 || vans < 1 || minutes < 1 ||
-        !Number.isInteger(loaders) || !Number.isInteger(vans)) {
-        alert("Please enter a valid date, number of loaders, vans and loading minutes.");
-        return;
-    }
-
-    const record = {
-        id: Date.now() + Math.random(),
-        date: date,
-        area: area,
-        loaders: loaders,
-        vans: vans,
-        minutes: minutes
-    };
-
-    db.collection("loadingEntries")
-        .doc(String(record.id))
-        .set(record)
-        .then(() => {
-            document.getElementById("filterDate").value = date;
-            document.getElementById(prefix + "Loaders").value = "";
-            document.getElementById(prefix + "Vans").value = "";
-            document.getElementById(prefix + "Minutes").value = "";
-
-            alert(area + " loading record saved.");
-          renderEntries();
-        })
-        .catch(error => {
-            console.error("Loading save error:", error);
-            alert("Could not save loading record: " + error.message);
-        });
-}
-
 
 // INDIVIDUAL ROUTE TIMER - TWO INDEPENDENT TIMERS
 
@@ -4164,7 +4075,6 @@ forecast: [
  loading: [
     "Freezer Site Route Loading Timer",
     "Ambient Site Route Loading Timer",
-    "Van Loading Records",
 ],
 
         routes: [
