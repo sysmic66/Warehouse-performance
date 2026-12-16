@@ -39,6 +39,11 @@ input,select,button {
     border-radius: 6px;
     font-size: 16px;
 }
+/* Match the picker store controls to the existing store colours. */
+#building, #pickerStoreFilter { color: #183153; background-color: #fff; }
+#building[data-store="Freezer"], #pickerStoreFilter[data-store="Freezer"] { background-color: #e3f2fd; }
+#building[data-store="Ambient"], #pickerStoreFilter[data-store="Ambient"] { background-color: #fff3e0; }
+#building[data-store="Chiller"], #pickerStoreFilter[data-store="Chiller"] { background-color: #fff9c4; }
 button {
     background: #1769aa;
     color: white;
@@ -2610,6 +2615,19 @@ function todayString() {
     return new Date(shiftDate.getTime() - offset * 60000)
         .toISOString().split("T")[0];
     }
+
+function updatePickingStoreColours() {
+    ["building", "pickerStoreFilter"].forEach(id => {
+        const select = document.getElementById(id);
+        if (select) select.dataset.store = select.value;
+    });
+}
+["building", "pickerStoreFilter"].forEach(id => {
+    const select = document.getElementById(id);
+    if (select) select.addEventListener("change", updatePickingStoreColours);
+});
+updatePickingStoreColours();
+window.addEventListener("pageshow", updatePickingStoreColours);
 
 document.getElementById("entryDate").value = shiftDateString();
     document.getElementById("vegDate").value = shiftDateString();
