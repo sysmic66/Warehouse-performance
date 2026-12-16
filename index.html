@@ -158,6 +158,28 @@ th { background: #183153; color: white; }
     margin: 15px 0;
     font-variant-numeric: tabular-nums;
 }
+.route-number-field {
+    display: flex;
+    align-items: stretch;
+    margin: 5px 0 12px;
+}
+.route-day-prefix {
+    display: flex;
+    align-items: center;
+    padding: 0 14px;
+    font-weight: bold;
+    border: 1px solid #ccc;
+    border-right: none;
+    border-radius: 6px 0 0 6px;
+    background: #d3e8f8;
+}
+.ambient-section .route-day-prefix { background: #ffe8cb; }
+.route-number-field input {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    border-radius: 0 6px 6px 0;
+}
 .timer-status {
     font-weight: bold;
     margin-bottom: 8px;
@@ -397,8 +419,11 @@ Sign Out
     <label>Loading Date</label>
     <input type="date" id="frozenRouteDate">
 
-    <label>Three-Digit Route Number</label>
-    <input type="number" id="frozenRouteNumber" placeholder="e.g. 125">
+    <label for="frozenRouteNumber">Three-Digit Route Number</label>
+    <div class="route-number-field">
+        <span class="route-day-prefix" id="frozenRoutePrefix"></span>
+        <input type="text" inputmode="numeric" maxlength="2" id="frozenRouteNumber" placeholder="Last 2 digits" aria-label="Freezer route number, last two digits">
+    </div>
 
     <label>Number of Loaders</label>
     <input type="number" id="frozenRouteLoaders" min="1" placeholder="Enter loaders">
@@ -429,8 +454,11 @@ Sign Out
     <label>Loading Date</label>
     <input type="date" id="ambientRouteDate">
 
-    <label>Three-Digit Route Number</label>
-    <input type="number" id="ambientRouteNumber" placeholder="e.g. 125">
+    <label for="ambientRouteNumber">Three-Digit Route Number</label>
+    <div class="route-number-field">
+        <span class="route-day-prefix" id="ambientRoutePrefix"></span>
+        <input type="text" inputmode="numeric" maxlength="2" id="ambientRouteNumber" placeholder="Last 2 digits" aria-label="Ambient route number, last two digits">
+    </div>
 
     <label>Number of Loaders</label>
     <input type="number" id="ambientRouteLoaders" min="1" placeholder="Enter loaders">
@@ -2200,7 +2228,7 @@ function saveActiveRouteTimer(area) {
 
                 if (timer) {
                     elements.date.value = timer.date;
-                    elements.number.value = timer.routeNumber;
+                    setTimerRouteNumber(elements, String(timer.routeNumber));
                     elements.loaders.value = timer.loaders;
 
                     elements.date.disabled = true;
@@ -2220,6 +2248,15 @@ function saveActiveRouteTimer(area) {
                         timerInterval[area] = null;
                     }
 
+                    // A timer finished on another device: clear its route suffix.
+                    // Unrelated sync updates must not erase a route being typed.
+                    if (elements.number.disabled) {
+                        elements.date.value = shiftDateString();
+                        elements.date.dataset.automaticShiftDate = "true";
+                        setTimerRouteNumber(elements);
+                        elements.loaders.value = "";
+                        elements.status.textContent = "Ready to start";
+                    }
                     elements.date.disabled = false;
                     elements.number.disabled = false;
                     elements.loaders.disabled = false;
@@ -2758,6 +2795,7 @@ function getRouteTimerElements(area) {
         return {
             date: panelDate,
             number: document.getElementById(prefix + "RouteNumber"),
+            routePrefix: document.getElementById(prefix + "RoutePrefix"),
             loaders: document.getElementById(prefix + "RouteLoaders"),
             status: document.getElementById(prefix + "TimerStatus"),
             display: document.getElementById(prefix + "TimerDisplay"),
@@ -2781,6 +2819,56 @@ function getRouteTimerElements(area) {
     };
 }
 
+// The loading date represents the night shift (including after midnight).
+function routeDayPrefix(date) {
+    if (!date) return "";
+    const weekday = new Date(date + "T12:00:00Z").getUTCDay();
+    return Number.isInteger(weekday) ? String(weekday + 1) : "";
+}
+
+function setTimerRouteNumber(elements, routeNumber = "") {
+    if (elements.routePrefix) {
+        elements.routePrefix.textContent = routeNumber
+            ? routeNumber.slice(0, 1)
+            : routeDayPrefix(elements.date.value);
+        elements.number.value = routeNumber.slice(1);
+    } else {
+        elements.number.value = routeNumber;
+    }
+}
+
+function refreshTimerShiftDates() {
+    ["Frozen", "Ambient"].forEach(area => {
+        const elements = getRouteTimerElements(area);
+        if (!elements.routePrefix || activeRouteTimer[area] || elements.date.disabled) return;
+        // Do not override a manually selected date or an unfinished entry.
+        if (elements.date.dataset.automaticShiftDate === "true" && !elements.number.value) {
+            elements.date.value = shiftDateString();
+            elements.routePrefix.textContent = routeDayPrefix(elements.date.value);
+        }
+    });
+}
+
+function initialiseTimerRouteNumbers() {
+    ["Frozen", "Ambient"].forEach(area => {
+        const elements = getRouteTimerElements(area);
+        if (!elements.routePrefix) return;
+        elements.date.dataset.automaticShiftDate = "true";
+        setTimerRouteNumber(elements);
+        elements.date.addEventListener("change", () => {
+            elements.date.dataset.automaticShiftDate = "false";
+            setTimerRouteNumber(elements);
+        });
+        elements.number.addEventListener("focus", refreshTimerShiftDates);
+        elements.number.addEventListener("input", () => {
+            elements.number.value = elements.number.value.replace(/[^0-9]/g, "").slice(0, 2);
+        });
+    });
+    window.addEventListener("pageshow", refreshTimerShiftDates);
+    window.addEventListener("focus", refreshTimerShiftDates);
+    setInterval(refreshTimerShiftDates, 60000);
+}
+
 function startRouteTimer(area) {
     const legacyAreaSelect = document.getElementById("routeArea");
 
@@ -2795,7 +2883,10 @@ function startRouteTimer(area) {
     }
 
     const date = elements.date.value;
-    const routeNumber = elements.number.value.trim();
+    const enteredNumber = elements.number.value.trim();
+    const routeNumber = elements.routePrefix
+        ? routeDayPrefix(date) + enteredNumber
+        : enteredNumber;
     const loaders = Number(elements.loaders.value);
 
     if (!date) {
@@ -2803,8 +2894,8 @@ function startRouteTimer(area) {
         return;
     }
 
-    if (!/^\d{3}$/.test(routeNumber)) {
-        alert("Please enter a three-digit route number, for example 125.");
+    if ((elements.routePrefix && !/^\d{2}$/.test(enteredNumber)) || !/^\d{3}$/.test(routeNumber)) {
+        alert(elements.routePrefix ? "Please enter the last two digits of the route number." : "Please enter a three-digit route number, for example 125.");
         return;
     }
 
@@ -2910,7 +3001,8 @@ function finishRouteTimer(area) {
         }
 
         elements.date.value = shiftDateString();
-        elements.number.value = "";
+        elements.date.dataset.automaticShiftDate = "true";
+        setTimerRouteNumber(elements);
         elements.loaders.value = "";
 
         elements.display.textContent = "00:00:00";
@@ -3049,7 +3141,7 @@ function restoreRouteTimer() {
         const elements = getRouteTimerElements(area);
 
         elements.date.value = activeTimer.date;
-        elements.number.value = activeTimer.routeNumber;
+        setTimerRouteNumber(elements, String(activeTimer.routeNumber));
         elements.loaders.value = activeTimer.loaders;
 
         if (elements.areaSelect) {
@@ -3082,7 +3174,7 @@ function restoreRouteTimer() {
         const elements = getRouteTimerElements(area);
 
         elements.date.value = activeTimer.date;
-        elements.number.value = activeTimer.routeNumber;
+        setTimerRouteNumber(elements, String(activeTimer.routeNumber));
         elements.loaders.value = activeTimer.loaders;
 
         elements.date.disabled = true;
@@ -5703,6 +5795,7 @@ $("forecastBreakResults").innerHTML = `
 // START APP
 
 renderPickerDropdown();
+initialiseTimerRouteNumbers();
 restoreRouteTimer();
 renderEntries();
 </script>
