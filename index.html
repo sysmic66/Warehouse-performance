@@ -3050,6 +3050,38 @@ function formatDuration(milliseconds) {
         String(seconds).padStart(2, "0");
 }
 
+// The first digit identifies the night shift; the final two identify the destination.
+const ROUTE_DESTINATIONS = Object.freeze({
+    "23": "Exeter",
+    "24": "Exmouth",
+    "27": "Dorset",
+    "33": "Teignbridge",
+    "36": "Torquay",
+    "41": "Dartmouth",
+    "43": "Plymouth",
+    "44": "Torpoint",
+    "45": "Polperro",
+    "49": "Portscatho",
+    "50": "Truro",
+    "51": "Falmouth",
+    "53": "Porthleven",
+    "55": "Penzance",
+    "56": "St Ives",
+    "58": "Redruth",
+    "75": "Woolacombe",
+    "78": "Lynton",
+    "79": "Minehead",
+    "81": "Tiverton",
+    "83": "Taunton",
+    "85": "Brean",
+    "87": "Somerset",
+    "90": "Bristol"
+});
+
+function routeDestinationName(routeNumber) {
+    return ROUTE_DESTINATIONS[String(routeNumber).slice(-2)] || "Undefined";
+}
+
 function updateRouteTimerDisplay(area) {
     if (!area) {
         ["Frozen", "Ambient"].forEach(updateRouteTimerDisplay);
@@ -3067,7 +3099,8 @@ function updateRouteTimerDisplay(area) {
     elements.status.textContent = "LOADING IN PROGRESS";
 
     elements.details.textContent =
-        area + " | Route " + activeTimer.routeNumber +
+        area + " | Route " + activeTimer.routeNumber + " – " +
+        routeDestinationName(activeTimer.routeNumber) +
         " | " + activeTimer.loaders + " loader(s) | Started " +
         formatClock(activeTimer.startedAt);
 }
