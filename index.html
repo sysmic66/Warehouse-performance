@@ -760,21 +760,6 @@ Sign Out
 </div>
 
 <div class="section">
-<h2>Van Loading Performance</h2>
-
-<div class="cards">
-<div class="stat">Frozen Vans<strong id="frozenTotalVans">0</strong></div>
-<div class="stat">Frozen Vans/Hour<strong id="frozenRate">0</strong></div>
-<div class="stat">Frozen Vans/Loader/Hour<strong id="frozenLoaderRate">0</strong></div>
-<div class="stat">Ambient Vans<strong id="ambientTotalVans">0</strong></div>
-<div class="stat">Ambient Vans/Hour<strong id="ambientRate">0</strong></div>
-<div class="stat">Ambient Vans/Loader/Hour<strong id="ambientLoaderRate">0</strong></div>
-</div>
-
-<p class="small">These figures use your manual Frozen and Ambient loading records.</p>
-</div>
-
-<div class="section">
 <h2>Individual Route Loading Results</h2>
 
 <div class="cards">
@@ -3321,21 +3306,6 @@ function getLoadingStats(records, area) {
 function renderLoading() {
     const filtered = getPeriodLoading();
 
-    const frozen = getLoadingStats(filtered, "Frozen");
-    const ambient = getLoadingStats(filtered, "Ambient");
-
-    document.getElementById("frozenTotalVans").textContent = frozen.vans;
-    document.getElementById("frozenRate").textContent = frozen.vansPerHour.toFixed(2);
-    document.getElementById("frozenLoaderRate").textContent =
-        frozen.vansPerLoaderHour.toFixed(2);
-
-    document.getElementById("ambientTotalVans").textContent = ambient.vans;
-    document.getElementById("ambientRate").textContent = ambient.vansPerHour.toFixed(2);
-    document.getElementById("ambientLoaderRate").textContent =
-        ambient.vansPerLoaderHour.toFixed(2);
-
-    
-
 const sorted = [...filtered].sort((a, b) =>
     b.date.localeCompare(a.date)
 );
@@ -4058,8 +4028,7 @@ function showAppTab(tabName) {
             "Store Performance Comparison",
             "Freezer Leaderboard",
             "Ambient Leaderboard",
-            "Chiller Leaderboard",
-            "Van Loading Performance"
+            "Chiller Leaderboard"
           
         ],
 
