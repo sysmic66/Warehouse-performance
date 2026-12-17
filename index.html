@@ -889,6 +889,29 @@ Sign Out
 </div>
 </div>
 
+<div class="section hidden" id="routeTotalsEntrySection">
+    <h2>Route Weight &amp; Units</h2>
+    <p class="small">Enter totals before, during or after loading. They are saved to the same route as the loading times.</p>
+    <form onsubmit="saveRouteTotalsEntry(event)">
+        <label for="routeTotalsDate">Shift Date</label>
+        <input type="date" id="routeTotalsDate" required onchange="this.dataset.manual='true'; refreshRouteTotalsEntry()">
+        <label for="routeTotalsNumber">Route Number</label>
+        <div class="route-number-field">
+            <span class="route-day-prefix" id="routeTotalsPrefix" style="background:white;"></span>
+            <input type="text" inputmode="numeric" maxlength="2" autocomplete="off" id="routeTotalsNumber" placeholder="Last 2 digits" required oninput="refreshRouteTotalsEntry()">
+        </div>
+        <div class="timer-route-destination hidden" id="routeTotalsDestination" aria-live="polite"></div>
+        <div class="loading-grid">
+            <div><label for="routeTotalsWeight">Total Weight (kg)</label>
+            <input type="number" id="routeTotalsWeight" min="0.01" step="any" required></div>
+            <div><label for="routeTotalsUnits">Total Units</label>
+            <input type="number" id="routeTotalsUnits" min="1" step="1" required></div>
+        </div>
+        <button class="success" type="submit" id="routeTotalsSave">Save Route Totals</button>
+        <p class="small" id="routeTotalsMessage" role="status"></p>
+    </form>
+</div>
+
 <div class="section">
 <h2>Individual Route Loading Results</h2>
 
@@ -1079,6 +1102,7 @@ const auth = firebase.auth();
 const db = firebase.firestore();
 
 let adminUnlocked = false;
+let currentAppTab = "dashboard";
 let adminButtonsVisible = localStorage.getItem("adminButtonsVisible") !== "false";
 let currentUser = null;
 
@@ -2898,6 +2922,7 @@ document.getElementById("entryDate").value = shiftDateString();
 document.getElementById("filterDate").value = shiftDateString();
     document.getElementById("frozenRouteDate").value = shiftDateString();
 document.getElementById("ambientRouteDate").value = shiftDateString();
+document.getElementById("routeTotalsDate").value = shiftDateString();
     document.getElementById("forecastDate").value = shiftDateString();
 document.getElementById("historyDate").value = shiftDateString();
 const routeDateInput = document.getElementById("routeDate");
@@ -3800,6 +3825,7 @@ const sorted = [...filtered].sort((a, b) =>
 // INDIVIDUAL ROUTE LOADING RESULTS
 
 function renderRouteLoading() {
+    updateRouteTotalsFormAccess();
     const filtered = getPeriodRouteLoading();
 
     const frozenTimes = [];
@@ -3890,25 +3916,21 @@ function renderRouteLoading() {
 
         const status = hasFrozen && hasAmbient
             ? "Both sites complete"
-            : "Waiting for other site";
+            : hasFrozen || hasAmbient ? "Waiting for other site" : "Awaiting loading times";
 
         const deleteCell = adminUnlocked && adminButtonsVisible
             ? `<td>
-                <button class="edit-button" onclick="editRouteLoading('${String(e.id)}')">Edit</button>
+                ${hasFrozen || hasAmbient ? `<button class="edit-button" onclick="editRouteLoading('${String(e.id)}')">Edit</button>` : ""}
                 <button class="danger" onclick="deleteRouteLoading('${String(e.id)}')">Delete</button>
                </td>`
             : "";
 
         const totalsComplete = e.totalWeightKg != null && e.totalUnits != null;
-        const totalsAction = totalsComplete
-            ? (hasFrozen && hasAmbient && adminUnlocked && adminButtonsVisible
-                ? '<span style="color:#28543a;font-weight:bold;">COMPLETE</span> <button class="edit-button" onclick="editRouteTotals(\'' + String(e.id) + '\')">Update Totals</button>'
-                : '<span style="color:#28543a;font-weight:bold;">COMPLETE</span>')
-            : hasFrozen && hasAmbient
-                ? (adminUnlocked && adminButtonsVisible
-                    ? `<button class="edit-button" onclick="editRouteTotals('${String(e.id)}')">Add Totals</button>`
-                    : "Awaiting totals")
-                : "Available when both sites complete";
+        const totalsAction = (totalsComplete
+            ? '<span style="color:#28543a;font-weight:bold;">COMPLETE</span> '
+            : "") + (adminUnlocked && adminButtonsVisible
+                ? `<button class="edit-button" onclick="editRouteTotals('${String(e.id)}')">${totalsComplete ? "Update Totals" : "Add Totals"}</button>`
+                : totalsComplete ? "" : "Awaiting totals");
 
         return `
         <tr>
@@ -3926,7 +3948,102 @@ function renderRouteLoading() {
         </tr>`;
     }).join("");
 }
+// Totals use the same date + route key as the loading timers.
+function findRouteTotalsTarget(date, routeNumber, records) {
+    const id = date + "_" + routeNumber;
+    const matches = records.filter(r => r.date === date && String(r.routeNumber) === routeNumber);
+    const canonical = matches.find(r => String(r.id) === id);
+    if (canonical) return { id, record: canonical };
+    if (matches.length === 1) return { id: String(matches[0].id), record: matches[0] };
+    if (matches.length > 1) return { conflict: true };
+    return { id, record: null };
+}
+
+function updateRouteTotalsFormAccess() {
+    const section = document.getElementById("routeTotalsEntrySection");
+    if (!section) return;
+    const visible = adminUnlocked && adminButtonsVisible &&
+        (currentAppTab === "loading" || currentAppTab === "routes");
+    section.classList.toggle("hidden", !visible);
+    if (!visible) return;
+    const date = document.getElementById("routeTotalsDate");
+    const number = document.getElementById("routeTotalsNumber");
+    if (!number.value && date.dataset.manual !== "true") date.value = shiftDateString();
+    document.getElementById("routeTotalsPrefix").textContent = routeDayPrefix(date.value);
+}
+
+function refreshRouteTotalsEntry() {
+    const date = document.getElementById("routeTotalsDate");
+    const number = document.getElementById("routeTotalsNumber");
+    const destination = document.getElementById("routeTotalsDestination");
+    const digits = number.value.replace(/[^0-9]/g, "").slice(0, 2);
+    if (digits !== number.value) number.value = digits;
+    const prefix = routeDayPrefix(date.value);
+    document.getElementById("routeTotalsPrefix").textContent = prefix;
+    const valid = /^\d{2}$/.test(digits) && /^\d$/.test(prefix);
+    destination.classList.toggle("hidden", !valid);
+    destination.textContent = valid ? routeDestinationName(digits) : "";
+    const key = valid ? date.value + "_" + prefix + digits : "";
+    if (number.dataset.routeKey === key) return;
+    number.dataset.routeKey = key;
+    const target = valid ? findRouteTotalsTarget(date.value, prefix + digits, routeLoadingEntries) : null;
+    document.getElementById("routeTotalsWeight").value = target?.record?.totalWeightKg ?? "";
+    document.getElementById("routeTotalsUnits").value = target?.record?.totalUnits ?? "";
+    document.getElementById("routeTotalsMessage").textContent = target?.conflict
+        ? "Multiple records found. Update the correct route in the results table."
+        : target?.record?.totalWeightKg != null && target?.record?.totalUnits != null
+            ? "Existing totals loaded. You can update them." : "";
+}
+
+async function saveRouteTotalsEntry(event) {
+    event.preventDefault();
+    if (!(adminUnlocked && adminButtonsVisible)) return;
+    const dateField = document.getElementById("routeTotalsDate");
+    const numberField = document.getElementById("routeTotalsNumber");
+    const weightField = document.getElementById("routeTotalsWeight");
+    const unitsField = document.getElementById("routeTotalsUnits");
+    const button = document.getElementById("routeTotalsSave");
+    const message = document.getElementById("routeTotalsMessage");
+    if (button.disabled) return;
+    const date = dateField.value;
+    const suffix = numberField.value;
+    const routeNumber = routeDayPrefix(date) + suffix;
+    const weight = Number(weightField.value);
+    const units = Number(unitsField.value);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}$/.test(suffix) || !/^\d{3}$/.test(routeNumber) ||
+        !weightField.value.trim() || !Number.isFinite(weight) || weight <= 0 ||
+        !unitsField.value.trim() || !Number.isInteger(units) || units <= 0) {
+        message.textContent = "Enter a valid route, weight and whole number of units.";
+        return;
+    }
+    const target = findRouteTotalsTarget(date, routeNumber, routeLoadingEntries);
+    if (target.conflict) {
+        message.textContent = "Multiple records found. Update the correct route in the results table.";
+        return;
+    }
+    const fields = [dateField, numberField, weightField, unitsField, button];
+    fields.forEach(field => field.disabled = true);
+    message.textContent = "Saving route totals...";
+    try {
+        // Merge only totals: existing or concurrently saved loading times survive.
+        await db.collection("routeLoadingEntries").doc(target.id).set({
+            id: target.id, date, routeNumber, totalWeightKg: weight, totalUnits: units
+        }, { merge: true });
+        numberField.value = "";
+        weightField.value = "";
+        unitsField.value = "";
+        refreshRouteTotalsEntry();
+        message.textContent = "Route " + routeNumber + " — " + routeDestinationName(routeNumber) + " totals saved.";
+    } catch (error) {
+        console.error("Route totals save error:", error);
+        message.textContent = "Could not save route totals: " + error.message;
+    } finally {
+        fields.forEach(field => field.disabled = false);
+    }
+}
+
 function editRouteTotals(id) {
+    if (!(adminUnlocked && adminButtonsVisible)) return;
     const e = routeLoadingEntries.find(x => String(x.id) === String(id));
     if (!e) {
         alert("Route record not found.");
@@ -4465,6 +4582,7 @@ renderVegShiftHistory();
     }
 });
 function showAppTab(tabName) {
+    currentAppTab = tabName;
 
     const tabSections = {
         dashboard: [
@@ -4490,10 +4608,12 @@ forecast: [
  loading: [
     "Freezer Site Route Loading Timer",
     "Ambient Site Route Loading Timer",
+    "Route Weight & Units",
 ],
 
         routes: [
             "Van Weight & Units",
+            "Route Weight & Units",
             "Individual Route Loading Results",
             "Report Period"
         ],
@@ -4535,6 +4655,7 @@ vegHistory: [
         );
     });
 
+    updateRouteTotalsFormAccess();
     if (tabName === "records") {
         showPickingRecordsView("picker");
     }
