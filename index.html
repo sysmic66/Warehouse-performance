@@ -390,37 +390,6 @@ Sign Out
     <button class="secondary hidden" id="cancelVegEditButton" onclick="cancelVegEdit()">Cancel Edit</button>
 </div>
 
-    <div class="section">
-    <h2>Veg History</h2>
-
-    <h3>Daily Veg History</h3>
-
-    <div id="vegBusiestDay" class="stat">
-        Busiest day by weight
-        <strong>-</strong>
-    </div>
-
-    <div class="table-wrap">
-        <table>
-            <thead>
-                <tr>
-                    <th>Date</th>
-                    <th>Staff Member 1</th>
-                    <th>Start</th>
-                    <th>Finish</th>
-                    <th>Staff Member 2</th>
-                    <th>Start</th>
-                    <th>Finish</th>
-                    <th>Total Weight (kg)</th>
-                    <th id="vegActionsHeading" class="hidden">Actions</th>
-                </tr>
-            </thead>
-            <tbody id="vegShiftResults">
-                <tr><td colspan="9">Loading Veg records...</td></tr>
-            </tbody>
-        </table>
-    </div>
-    </div>
 <div class="section freezer-section">
     <h2>Freezer Site Route Loading Timer</h2>
 
@@ -560,7 +529,7 @@ Sign Out
     </div>
 
     <h3>Veg Forecast</h3>
-    <p class="small">Enter the expected Veg weight in kg and select the staff assigned to Veg. The forecast uses the average kg per staff-hour from your completed Veg Shift records.</p>
+    <p class="small">Enter the expected Veg weight in kg and select the staff assigned to Veg. The forecast uses the average kg per staff-hour from the last 30 calendar days of Veg History.</p>
     <div class="loading-box">
         <label>Expected Veg Weight (kg)</label>
         <input type="number" id="forecastVegWeight" min="0.01" step="0.01" placeholder="Enter expected weight in kg">
@@ -666,6 +635,55 @@ Sign Out
 <p id="periodDescription"></p>
 </div>
 
+    <div class="section veg-section">
+    <h2>Veg History</h2>
+
+    <h3>Veg Picking Performance</h3>
+    <div class="cards">
+        <div class="stat" style="background:#fff;">Average units per staff-hour<strong id="vegAverageUnits">-</strong></div>
+        <div class="stat" style="background:#fff;">Average kg per staff-hour<strong id="vegAverageKg">-</strong></div>
+        <div class="stat" style="background:#fff;">Total staff hours<strong id="vegTotalHours">-</strong></div>
+        <div class="stat" style="background:#fff;">Best shift by units/hr<strong id="vegBestShift">-</strong></div>
+    </div>
+    <p class="small" id="vegPerformanceDescription"></p>
+    <div class="table-wrap">
+        <table style="background:#fff;">
+            <thead><tr>
+                <th>Date</th><th>Staff hours</th><th>Weight (kg)</th><th>Veg units</th>
+                <th>Units/staff hr</th><th>Kg/staff hr</th><th>Rating</th>
+            </tr></thead>
+            <tbody id="vegPerformanceResults"><tr><td colspan="7">Loading Veg records...</td></tr></tbody>
+        </table>
+    </div>
+
+    <h3>Daily Veg History</h3>
+
+    <div id="vegBusiestDay" class="stat">
+        Busiest day by weight
+        <strong>-</strong>
+    </div>
+
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Date</th>
+                    <th>Staff Member 1</th>
+                    <th>Start</th>
+                    <th>Finish</th>
+                    <th>Staff Member 2</th>
+                    <th>Start</th>
+                    <th>Finish</th>
+                    <th>Total Weight (kg)</th>
+                    <th id="vegActionsHeading" class="hidden">Actions</th>
+                </tr>
+            </thead>
+            <tbody id="vegShiftResults">
+                <tr><td colspan="9">Loading Veg records...</td></tr>
+            </tbody>
+        </table>
+    </div>
+    </div>
 <div class="section hidden">
     <h2>Shift History</h2>
 
@@ -1337,7 +1355,136 @@ const sortedHistory = (period === "last30"
         tbody.appendChild(row);
     });
 }
+// Veg productivity joins the existing full daily Veg unit total to the shift record.
+// No new collection or data entry is required.
+function getVegStaffHours(record) {
+    let minutes = 0;
+    const clock = time => {
+        if (typeof time !== "string" || !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time)) return null;
+        const [h, m] = time.split(":").map(Number);
+        return h * 60 + m;
+    };
+    for (const index of [1, 2]) {
+        const name = record["staff" + index];
+        const start = record["start" + index];
+        const finish = record["finish" + index];
+        if (!name && !start && !finish) continue;
+        const from = clock(start), to = clock(finish);
+        if (!name || from === null || to === null || from === to) return null;
+        const duration = (to - from + 1440) % 1440;
+        if (duration > 18 * 60) return null;
+        minutes += duration;
+    }
+    if (record.staff1 && record.staff1 === record.staff2) return null;
+    return minutes > 0 ? minutes / 60 : null;
+}
+
+function getVegPerformanceRecords(vegRecords, pickerRecords) {
+    const shifts = new Map();
+    const dailyUnits = new Map();
+    for (const entry of pickerRecords) {
+        if (!entry.date || !entry.isIndependentSiteTotal || entry.siteName !== "Veg") continue;
+        const units = entry.units == null || String(entry.units).trim() === "" ? NaN : Number(entry.units);
+        const valid = Number.isInteger(units) && units >= 0 ? units : null;
+        // The daily split stores one full total, not an addition. Never sum duplicate totals.
+        if (dailyUnits.has(entry.date) && dailyUnits.get(entry.date) !== valid) {
+            dailyUnits.set(entry.date, null);
+        } else {
+            dailyUnits.set(entry.date, valid);
+        }
+    }
+    for (const record of vegRecords) {
+        if (!record.date) continue;
+        if (!shifts.has(record.date)) shifts.set(record.date, []);
+        shifts.get(record.date).push(record);
+    }
+    return [...shifts].map(([date, records]) => {
+        const record = records[0];
+        // Multiple full shift records on a day cannot safely share one daily unit total.
+        const duplicate = records.length !== 1;
+        const hours = duplicate ? null : getVegStaffHours(record);
+        const weight = !duplicate && Number.isFinite(Number(record.weight)) && Number(record.weight) > 0
+            ? Number(record.weight) : null;
+        const units = dailyUnits.get(date) ?? null;
+        return {
+            date, duplicate, hours, weight, units,
+            kgRate: hours !== null && weight !== null ? weight / hours : null,
+            unitRate: hours !== null && units !== null ? units / hours : null
+        };
+    }).sort((a, b) => b.date.localeCompare(a.date));
+}
+
+function getVegRateSummary(records) {
+    const kgRecords = records.filter(r => r.kgRate !== null);
+    const unitRecords = records.filter(r => r.unitRate !== null);
+    const sum = (rows, key) => rows.reduce((total, row) => total + row[key], 0);
+    return {
+        kgCount: kgRecords.length,
+        unitCount: unitRecords.length,
+        kgRate: kgRecords.length ? sum(kgRecords, "weight") / sum(kgRecords, "hours") : null,
+        unitRate: unitRecords.length ? sum(unitRecords, "units") / sum(unitRecords, "hours") : null,
+        hours: sum(records.filter(r => r.hours !== null), "hours"),
+        best: unitRecords.reduce((best, row) => !best || row.unitRate > best.unitRate ? row : best, null)
+    };
+}
+
+function renderVegPerformance() {
+    const tbody = document.getElementById("vegPerformanceResults");
+    if (!tbody) return;
+    const period = document.getElementById("period").value;
+    const all = getVegPerformanceRecords(vegShiftEntries, entries);
+    const range = period === "last30" ? getLast30DaysRange() : getDateRange();
+    const selected = range ? all.filter(row => row.date >= range.start && row.date <= range.end) : [];
+    const summary = getVegRateSummary(selected);
+    const fmt = value => value == null ? "—" : value.toLocaleString("en-GB", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+    document.getElementById("vegAverageUnits").textContent = fmt(summary.unitRate);
+    document.getElementById("vegAverageKg").textContent = fmt(summary.kgRate);
+    document.getElementById("vegTotalHours").textContent = selected.some(r => r.hours !== null) ? fmt(summary.hours) : "—";
+    document.getElementById("vegBestShift").textContent = summary.best
+        ? formatRecordDate(summary.best.date) + " · " + fmt(summary.best.unitRate) : "—";
+
+    // A daily report has only one shift, so compare against the preceding
+    // 30 calendar days rather than always awarding an Average rating.
+    let comparison = summary;
+    let comparisonLabel = "selected period";
+    if (period === "daily" && range) {
+        const prior = new Date(range.start + "T12:00:00");
+        prior.setDate(prior.getDate() - 30);
+        const from = prior.getFullYear() + "-" + String(prior.getMonth() + 1).padStart(2, "0") + "-" + String(prior.getDate()).padStart(2, "0");
+        comparison = getVegRateSummary(all.filter(row => row.date >= from && row.date < range.start));
+        comparisonLabel = "previous 30 days";
+    }
+    document.getElementById("vegPerformanceDescription").textContent =
+        "Team rates = totals divided by combined staff hours. " + summary.unitCount +
+        " shift(s) included for units/hr; " + summary.kgCount + " for kg/hr. Ratings compare units/hr with the " +
+        comparisonLabel + (comparison.unitRate !== null ? " average (" + fmt(comparison.unitRate) + ")." : " average (not available).") +
+        " Recorded start-to-finish time is used; breaks are not deducted.";
+
+    if (!selected.length) {
+        tbody.innerHTML = '<tr><td colspan="7">No Veg Shift records for this period.</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = selected.map(row => {
+        let ratingText = "—", ratingClass = "";
+        if (row.duplicate) { ratingText = "Check duplicate shifts"; ratingClass = "bad"; }
+        else if (row.hours === null) { ratingText = "Incomplete – staff times"; ratingClass = "bad"; }
+        else if (row.units === null) { ratingText = "Incomplete – Veg units"; ratingClass = "bad"; }
+        else if (comparison.unitRate > 0 && comparison.unitCount >= 2) {
+            const difference = (row.unitRate / comparison.unitRate - 1) * 100;
+            const rating = getPerformanceRating(difference);
+            ratingText = rating.label + " (" + (difference > 0 ? "+" : "") + difference.toFixed(1) + "%)";
+            ratingClass = rating.className;
+        } else ratingText = "Not enough comparison data";
+        return '<tr><td>' + escapeHTML(formatRecordDate(row.date)) + '</td><td>' + fmt(row.hours) +
+            '</td><td>' + fmt(row.weight) + '</td><td>' + (row.units === null ? "MISSING" : row.units.toLocaleString("en-GB")) +
+            '</td><td><strong>' + fmt(row.unitRate) + '</strong></td><td>' + fmt(row.kgRate) +
+            '</td><td class="' + ratingClass + '">' + ratingText + '</td></tr>';
+    }).join("");
+}
+
 function renderVegShiftHistory() {
+    renderVegPerformance();
     const tbody = document.getElementById("vegShiftResults");
     const actionsHeading = document.getElementById("vegActionsHeading");
     const busiestDay = document.getElementById("vegBusiestDay");
@@ -1345,7 +1492,7 @@ function renderVegShiftHistory() {
     if (!tbody) return;
 
     if (actionsHeading) {
-        actionsHeading.classList.toggle("hidden", !adminUnlocked);
+        actionsHeading.classList.toggle("hidden", !(adminUnlocked && adminButtonsVisible));
     }
 
     const period = document.getElementById("period").value;
@@ -4239,6 +4386,7 @@ forecast: [
     "Report Period"
 ],
 vegHistory: [
+    "Report Period",
     "Veg History"
 ],
     };
@@ -4746,6 +4894,7 @@ const ratingStoreAverages = {
         }).join("");
     }
     renderDailyStoreSplit(document.getElementById("period").value === "last30" ? getLast30DaysRecords(entries) : filtered);
+    renderVegPerformance();
     renderLoading();
     renderRouteLoading();
 }
@@ -5685,39 +5834,16 @@ $("forecastBreakResults").innerHTML = `
         '<p class="small">' + escapeHTML(splitDescription) +
         ' Each site percentage is averaged across those daily records.</p>' + pickingHTML;
 
-    // VEG FORECAST: use up to 30 most recent complete Veg Shift records.
+    // VEG FORECAST: same labour-hour calculation as Veg Picking Performance.
     const vegWeight = Number($("forecastVegWeight").value);
     const selectedVegStaff = $("forecastVegStaff")
         ? Array.from($("forecastVegStaff").querySelectorAll('input[type="checkbox"]:checked'))
             .map(input => input.value)
         : [];
     const vegStartTime = $("forecastVegStart").value || shiftStart;
-    const vegHistory = (Array.isArray(vegShiftEntries) ? vegShiftEntries : [])
-        .map(record => {
-            let staffHours = 0;
-            [1, 2].forEach(index => {
-                const name = record["staff" + index];
-                const start = record["start" + index];
-                const finish = record["finish" + index];
-                if (!name || !start || !finish) return;
-                let duration = clockMinutes(finish) - clockMinutes(start);
-                if (duration <= 0) duration += 1440;
-                if (duration > 0 && duration <= 18 * 60) staffHours += duration / 60;
-            });
-            return {
-                date: record.date || "",
-                weight: Number(record.weight) || 0,
-                staffHours
-            };
-        })
-        .filter(record => record.weight > 0 && record.staffHours > 0)
-        .sort((a, b) => b.date.localeCompare(a.date))
-        .slice(0, 30);
-    const historicalVegWeight = vegHistory.reduce((sum, record) => sum + record.weight, 0);
-    const historicalVegStaffHours = vegHistory.reduce((sum, record) => sum + record.staffHours, 0);
-    const vegRate = historicalVegStaffHours > 0
-        ? historicalVegWeight / historicalVegStaffHours
-        : 0;
+    const vegHistory = getLast30DaysRecords(getVegPerformanceRecords(vegShiftEntries, entries));
+    const vegSummary = getVegRateSummary(vegHistory);
+    const vegRate = vegSummary.kgRate ?? 0;
 
     if (vegWeight > 0 && selectedVegStaff.length > 0 && vegRate > 0) {
         const vegStartOffset = shiftOffset(vegStartTime);
@@ -5731,16 +5857,16 @@ $("forecastBreakResults").innerHTML = `
             vegFinishOffset += breakDuration;
         }
         $("forecastVegResults").innerHTML = `
-            <div class="stat" style="background:#fff9c4;">
+            <div class="stat" style="background:#e4f2df;">
                 Estimated Veg Finish
                 <strong>${formatForecastTime(vegFinishOffset)}</strong>
                 <div class="small">${selectedVegStaff.length} staff · ${vegWeight.toFixed(1)} kg expected</div>
             </div>
-            <p class="small">Calculated using ${vegHistory.length} of the latest available complete Veg Shift records. Historical average: ${vegRate.toFixed(2)} kg per staff-hour. The forecast allows for the planned team break.</p>
+            <p class="small">Based on ${vegSummary.kgCount} usable Veg shifts in the last 30 days. Historical average: ${vegRate.toFixed(2)} kg per staff-hour.${vegSummary.unitRate === null ? "" : " Units average: " + vegSummary.unitRate.toFixed(1) + " units per staff-hour (" + vegSummary.unitCount + " shifts)."} Estimated labour: ${(vegWeight / vegRate).toFixed(1)} staff-hours. The forecast allows for the planned team break.</p>
         `;
     } else if (vegWeight > 0 || selectedVegStaff.length > 0) {
-        $("forecastVegResults").innerHTML = !vegHistory.length
-            ? '<p class="small">No complete Veg Shift records are available yet, so a finish time cannot be estimated.</p>'
+        $("forecastVegResults").innerHTML = !vegSummary.kgCount
+            ? '<p class="small">No usable Veg Shift records in the last 30 days, so a finish time cannot be estimated.</p>'
             : '<p class="small">Enter an expected Veg weight and select at least one Veg staff member to calculate the finish time.</p>';
     } else {
         $("forecastVegResults").innerHTML = '<p class="small">Enter the expected Veg weight and select the staff to see the estimated finish time.</p>';
