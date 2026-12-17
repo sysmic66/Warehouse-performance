@@ -191,7 +191,7 @@ th { background: #183153; color: white; }
 }
 .route-suggestions:not(.hidden) {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+    grid-template-columns: 1fr;
     gap: 5px;
 }
 .route-suggestions button {
@@ -200,8 +200,21 @@ th { background: #183153; color: white; }
     border: 1px solid #dbe3eb;
     padding: 10px 7px;
     margin: 0;
-    font-size: 14px;
+    font-size: 16px;
     text-align: left;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.route-suggestion-number {
+    flex: 0 0 32px;
+    color: #52667b;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+.route-suggestion-name {
+    font-weight: 800;
+    overflow-wrap: anywhere;
 }
 .route-suggestions button:focus-visible {
     outline: 2px solid #1769aa;
@@ -426,7 +439,7 @@ Sign Out
     <label for="frozenRouteNumber">Three-Digit Route Number</label>
     <div class="route-number-field">
         <span class="route-day-prefix" id="frozenRoutePrefix"></span>
-        <input type="text" inputmode="numeric" maxlength="2" id="frozenRouteNumber" placeholder="Last 2 digits" aria-label="Freezer route number, last two digits">
+        <input type="text" inputmode="numeric" maxlength="2" autocomplete="off" id="frozenRouteNumber" placeholder="Last 2 digits" aria-label="Freezer route number, last two digits">
     </div>
     <div class="route-suggestions hidden" id="frozenRouteSuggestions" role="group" aria-label="Freezer matching routes"></div>
     <div class="timer-route-destination hidden" id="frozenRoutePreview" aria-live="polite"></div>
@@ -474,7 +487,7 @@ Sign Out
     <label for="ambientRouteNumber">Three-Digit Route Number</label>
     <div class="route-number-field">
         <span class="route-day-prefix" id="ambientRoutePrefix"></span>
-        <input type="text" inputmode="numeric" maxlength="2" id="ambientRouteNumber" placeholder="Last 2 digits" aria-label="Ambient route number, last two digits">
+        <input type="text" inputmode="numeric" maxlength="2" autocomplete="off" id="ambientRouteNumber" placeholder="Last 2 digits" aria-label="Ambient route number, last two digits">
     </div>
     <div class="route-suggestions hidden" id="ambientRouteSuggestions" role="group" aria-label="Ambient matching routes"></div>
     <div class="timer-route-destination hidden" id="ambientRoutePreview" aria-live="polite"></div>
@@ -3087,7 +3100,14 @@ function updateRouteSuggestions(elements) {
     for (const suffix of matches) {
         const button = document.createElement("button");
         button.type = "button";
-        button.textContent = suffix + " – " + routeDestinationName(suffix);
+        const number = document.createElement("span");
+        number.className = "route-suggestion-number";
+        number.textContent = suffix;
+        const name = document.createElement("span");
+        name.className = "route-suggestion-name";
+        name.textContent = routeDestinationName(suffix);
+        button.append(number, name);
+        button.setAttribute("aria-label", suffix + " – " + name.textContent);
         button.addEventListener("click", () => {
             if (elements.number.disabled) return;
             elements.number.value = suffix;
