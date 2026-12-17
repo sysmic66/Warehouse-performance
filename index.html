@@ -180,6 +180,33 @@ th { background: #183153; color: white; }
     margin: 0;
     border-radius: 0 6px 6px 0;
 }
+.route-suggestions {
+    background: #fff;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+    padding: 6px;
+    margin: -6px 0 12px;
+    max-height: 200px;
+    overflow-y: auto;
+}
+.route-suggestions:not(.hidden) {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+    gap: 5px;
+}
+.route-suggestions button {
+    background: #f3f6fa;
+    color: #183153;
+    border: 1px solid #dbe3eb;
+    padding: 10px 7px;
+    margin: 0;
+    font-size: 14px;
+    text-align: left;
+}
+.route-suggestions button:focus-visible {
+    outline: 2px solid #1769aa;
+    outline-offset: -2px;
+}
 .timer-route-destination {
     font-size: clamp(26px, 5vw, 36px);
     line-height: 1.15;
@@ -401,6 +428,7 @@ Sign Out
         <span class="route-day-prefix" id="frozenRoutePrefix"></span>
         <input type="text" inputmode="numeric" maxlength="2" id="frozenRouteNumber" placeholder="Last 2 digits" aria-label="Freezer route number, last two digits">
     </div>
+    <div class="route-suggestions hidden" id="frozenRouteSuggestions" role="group" aria-label="Freezer matching routes"></div>
     <div class="timer-route-destination hidden" id="frozenRoutePreview" aria-live="polite"></div>
 
     <label>Number of Loaders</label>
@@ -448,6 +476,7 @@ Sign Out
         <span class="route-day-prefix" id="ambientRoutePrefix"></span>
         <input type="text" inputmode="numeric" maxlength="2" id="ambientRouteNumber" placeholder="Last 2 digits" aria-label="Ambient route number, last two digits">
     </div>
+    <div class="route-suggestions hidden" id="ambientRouteSuggestions" role="group" aria-label="Ambient matching routes"></div>
     <div class="timer-route-destination hidden" id="ambientRoutePreview" aria-live="polite"></div>
 
     <label>Number of Loaders</label>
@@ -1994,6 +2023,7 @@ async function startRouteLoadingSync() {
 
                 saveRouteLoadingEntries();
                 renderRouteLoading();
+                ["Frozen", "Ambient"].forEach(area => updateRouteSuggestions(getRouteTimerElements(area)));
 
             }, error => {
                 console.error("Route loading sync error:", error);
@@ -2980,6 +3010,7 @@ function getRouteTimerElements(area) {
             display: document.getElementById(prefix + "TimerDisplay"),
             destination: document.getElementById(prefix + "TimerDestination"),
             preview: document.getElementById(prefix + "RoutePreview"),
+            suggestions: document.getElementById(prefix + "RouteSuggestions"),
             start: document.getElementById("start" + buttonPrefix + "RouteButton"),
             finish: document.getElementById("finish" + buttonPrefix + "RouteButton"),
             details: document.getElementById(prefix + "ActiveRouteDetails"),
@@ -3028,6 +3059,42 @@ function updateRoutePreview(elements) {
     const name = visible ? routeDestinationName(suffix) : "";
     if (elements.preview.textContent !== name) elements.preview.textContent = name;
     elements.preview.classList.toggle("hidden", !visible);
+    updateRouteSuggestions(elements);
+}
+
+// Use the named route list and all saved loading records, independent of the
+// day-of-week prefix. Unknown routes are remembered once recorded as well.
+function getMatchingRouteSuffixes(prefix, history) {
+    if (!/^\d$/.test(prefix)) return [];
+    const suffixes = new Set(Object.keys(ROUTE_DESTINATIONS));
+    for (const record of history) {
+        const number = String(record.routeNumber ?? "").trim();
+        if (/^\d{2,3}$/.test(number)) suffixes.add(number.slice(-2));
+    }
+    return [...suffixes].filter(suffix => suffix.startsWith(prefix)).sort();
+}
+
+function updateRouteSuggestions(elements) {
+    const list = elements.suggestions;
+    if (!list) return;
+    const matches = elements.number.disabled ? []
+        : getMatchingRouteSuffixes(elements.number.value, routeLoadingEntries);
+    list.classList.toggle("hidden", matches.length === 0);
+    const signature = matches.join(",");
+    if (list.dataset.matches === signature) return;
+    list.dataset.matches = signature;
+    list.replaceChildren();
+    for (const suffix of matches) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = suffix + " – " + routeDestinationName(suffix);
+        button.addEventListener("click", () => {
+            if (elements.number.disabled) return;
+            elements.number.value = suffix;
+            updateRoutePreview(elements);
+        });
+        list.appendChild(button);
+    }
 }
 
 function refreshTimerShiftDates() {
