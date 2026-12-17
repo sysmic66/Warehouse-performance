@@ -401,6 +401,7 @@ Sign Out
         <span class="route-day-prefix" id="frozenRoutePrefix"></span>
         <input type="text" inputmode="numeric" maxlength="2" id="frozenRouteNumber" placeholder="Last 2 digits" aria-label="Freezer route number, last two digits">
     </div>
+    <div class="timer-route-destination hidden" id="frozenRoutePreview" aria-live="polite"></div>
 
     <label>Number of Loaders</label>
     <input type="number" id="frozenRouteLoaders" min="1" placeholder="Enter loaders">
@@ -437,6 +438,7 @@ Sign Out
         <span class="route-day-prefix" id="ambientRoutePrefix"></span>
         <input type="text" inputmode="numeric" maxlength="2" id="ambientRouteNumber" placeholder="Last 2 digits" aria-label="Ambient route number, last two digits">
     </div>
+    <div class="timer-route-destination hidden" id="ambientRoutePreview" aria-live="polite"></div>
 
     <label>Number of Loaders</label>
     <input type="number" id="ambientRouteLoaders" min="1" placeholder="Enter loaders">
@@ -2957,6 +2959,7 @@ function getRouteTimerElements(area) {
             status: document.getElementById(prefix + "TimerStatus"),
             display: document.getElementById(prefix + "TimerDisplay"),
             destination: document.getElementById(prefix + "TimerDestination"),
+            preview: document.getElementById(prefix + "RoutePreview"),
             start: document.getElementById("start" + buttonPrefix + "RouteButton"),
             finish: document.getElementById("finish" + buttonPrefix + "RouteButton"),
             details: document.getElementById(prefix + "ActiveRouteDetails"),
@@ -2993,6 +2996,18 @@ function setTimerRouteNumber(elements, routeNumber = "") {
     } else {
         elements.number.value = routeNumber;
     }
+    updateRoutePreview(elements);
+}
+
+// Show the destination immediately while typing, without locking the input.
+// The existing timer destination takes over once loading starts.
+function updateRoutePreview(elements) {
+    if (!elements.preview) return;
+    const suffix = elements.number.value;
+    const visible = !elements.number.disabled && /^\d{2}$/.test(suffix);
+    const name = visible ? routeDestinationName(suffix) : "";
+    if (elements.preview.textContent !== name) elements.preview.textContent = name;
+    elements.preview.classList.toggle("hidden", !visible);
 }
 
 function refreshTimerShiftDates() {
@@ -3019,7 +3034,9 @@ function initialiseTimerRouteNumbers() {
         });
         elements.number.addEventListener("focus", refreshTimerShiftDates);
         elements.number.addEventListener("input", () => {
-            elements.number.value = elements.number.value.replace(/[^0-9]/g, "").slice(0, 2);
+            const digits = elements.number.value.replace(/[^0-9]/g, "").slice(0, 2);
+            if (elements.number.value !== digits) elements.number.value = digits;
+            updateRoutePreview(elements);
         });
     });
     window.addEventListener("pageshow", refreshTimerShiftDates);
@@ -3311,6 +3328,8 @@ function updateRouteTimerButtons(area) {
     elements.start.classList.toggle("hidden", running);
     elements.finish.classList.toggle("hidden", !running);
     elements.finish.disabled = false;
+
+    updateRoutePreview(elements);
 
     if (elements.destination && !running) {
         elements.destination.textContent = "";
