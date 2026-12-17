@@ -350,6 +350,7 @@ Sign Out
 </div>
 
 <h1>Warehouse Performance Dashboard</h1>
+<p id="syncStatus" class="small" role="status" aria-live="polite">Connecting to Firebase…</p>
 <div class="section">
     <h2>Picking Records Views</h2>
     <div style="display:flex;gap:10px;margin-top:10px;">
@@ -806,7 +807,7 @@ Sign Out
 <th>Break</th>
 <th>Planned Finish</th>
 <th>Actual Finish</th>
-<th id="routeDeleteHeading" class="hidden">Actions</th>
+<th id="shiftHistoryActionsHeading" class="hidden">Actions</th>
 </tr>
             </thead>
             <tbody id="shiftHistoryResults"></tbody>
@@ -947,24 +948,6 @@ Sign Out
 </div>
 
 <div class="section">
-<h2>Loading Records</h2>
-<p class="small">Manual Frozen and Ambient records. Protected from editing and deletion unless Admin Mode is unlocked.</p>
-
-<div class="table-wrap">
-<table>
-<thead>
-<th>Date</th><th>Area</th><th>Loaders</th>
-<th>Vans</th><th>Minutes</th>
-<th>Mins/Van</th><th>Vans/Hour</th>
-<th id="loadingDeleteHeading" class="hidden">Actions</th>
-</tr>
-</thead>
-<tbody id="loadingResults"></tbody>
-</table>
-</div>
-</div>
-
-<div class="section">
 <h2>Picker Results</h2>
 <p class="small">Records are protected from editing and deletion unless Admin Mode is unlocked.</p>
   <div style="margin:12px 0;">
@@ -980,7 +963,20 @@ Sign Out
         <option value="Chiller">Chiller</option>
     </select>
   </div>
-  </div>
+  
+<div class="table-wrap">
+<table>
+<thead><tr>
+<th>Date</th><th>Picker</th><th>Store</th><th>Routes</th>
+<th>Units</th><th>Minutes</th><th>Avg Mins/Route</th>
+<th>Avg Units/Route</th><th>Units/Hour</th><th>Rating</th>
+<th id="deleteHeading" class="hidden">Actions</th>
+</tr></thead>
+<tbody id="resultsTable"></tbody>
+</table>
+</div>
+</div>
+
 <div class="section">
 <h2>Loading Records</h2>
 <p class="small">Manual Frozen and Ambient records. Protected from editing and deletion unless Admin Mode is unlocked.</p>
@@ -995,23 +991,6 @@ Sign Out
 </tr>
 </thead>
 <tbody id="loadingResults"></tbody>
-</table>
-</div>
-</div>
-
-<div class="section">
-<h2>Picker Results</h2>
-<p class="small">Records are protected from editing and deletion unless Admin Mode is unlocked.</p>
-
-<div class="table-wrap">
-<table>
-<thead><tr>
-<th>Date</th><th>Picker</th><th>Store</th><th>Routes</th>
-<th>Units</th><th>Minutes</th><th>Avg Mins/Route</th>
-<th>Avg Units/Route</th><th>Units/Hour</th><th>Rating</th>
-<th id="deleteHeading" class="hidden">Actions</th>
-</tr></thead>
-<tbody id="resultsTable"></tbody>
 </table>
 </div>
 </div>
@@ -1101,9 +1080,100 @@ if (!firebase.apps.length) {
 const auth = firebase.auth();
 const db = firebase.firestore();
 
+// Local browser storage can fail on restricted or low-storage devices.
+function cacheGet(key) {
+    try { return localStorage.getItem(key); }
+    catch (error) { console.warn("Local cache unavailable:", error.name); return null; }
+}
+function cacheSet(key, value) {
+    try { localStorage.setItem(key, value); return true; }
+    catch (error) { console.warn("Local cache unavailable:", error.name); return false; }
+}
+function readCache(key, fallback) {
+    try { return JSON.parse(cacheGet(key)) ?? fallback; }
+    catch (_) { return fallback; }
+}
+
+let syncGeneration = 0;
+const syncStates = new Map();
+const pendingTimerAction = { Frozen: null, Ambient: null };
+let timerServerReady = false;
+const timerFinishRequests = { Frozen: null, Ambient: null };
+
+function updateSyncStatus() {
+    const el = document.getElementById("syncStatus");
+    if (!el) return;
+    if (!navigator.onLine) {
+        el.textContent = "Offline — reconnect to start or synchronise loading timers.";
+        el.style.color = "#9a3412";
+        return;
+    }
+    const failed = [...syncStates].filter(([, state]) => state === "error").map(([name]) => name);
+    if (failed.length) {
+        el.textContent = "Sync interrupted (" + failed.join(", ") + "). Check connection; reopen the app if this persists.";
+        el.style.color = "#9a3412";
+    } else if (syncStates.size < 8 || [...syncStates.values()].some(state => state !== "live")) {
+        el.textContent = "Connecting or syncing — records may not be up to date.";
+        el.style.color = "#666";
+    } else {
+        el.textContent = "Connected — records synchronised";
+        el.style.color = "#28543a";
+    }
+}
+function setSyncState(name, state) {
+    syncStates.set(name, state);
+    updateSyncStatus();
+}
+window.addEventListener("online", updateSyncStatus);
+window.addEventListener("offline", updateSyncStatus);
+
+function watchCollection(name, collection, applySnapshot, generation = syncGeneration) {
+    let first = true;
+    let previousCache = true;
+    let previousPending = false;
+    setSyncState(name, "connecting");
+    return db.collection(collection).onSnapshot({ includeMetadataChanges: true }, snapshot => {
+        if (generation !== syncGeneration || !currentUser) return;
+        const cached = snapshot.metadata.fromCache;
+        setSyncState(name, cached ? "connecting" : snapshot.metadata.hasPendingWrites ? "saving" : "live");
+        if (cached && snapshot.empty) return;
+        if (!first && cached === previousCache && previousPending === snapshot.metadata.hasPendingWrites && !snapshot.docChanges().length) return;
+        first = false;
+        previousCache = cached;
+        previousPending = snapshot.metadata.hasPendingWrites;
+        try { applySnapshot(snapshot, !cached && !snapshot.metadata.hasPendingWrites); }
+        catch (error) {
+            console.error(name + " render/sync error:", error);
+            setSyncState(name, "error");
+        }
+    }, error => {
+        if (generation !== syncGeneration) return;
+        console.error(name + " sync error:", error);
+        setSyncState(name, "error");
+    });
+}
+
+let renderFrame = null;
+const queuedRenders = new Set();
+function queueRender(...renderers) {
+    renderers.forEach(renderer => queuedRenders.add(renderer));
+    if (renderFrame !== null) return;
+    renderFrame = requestAnimationFrame(() => {
+        renderFrame = null;
+        const work = [...queuedRenders];
+        queuedRenders.clear();
+        const covered = work.includes(renderEntries);
+        for (const render of work) {
+            if (covered && (render === renderRouteLoading || render === renderLoading || render === renderVegPerformance)) continue;
+            try { render(); }
+            catch (error) { console.error("Report render failed:", error); setSyncState("Reports", "error"); }
+        }
+    });
+}
+
 let adminUnlocked = false;
 let currentAppTab = "dashboard";
-let adminButtonsVisible = localStorage.getItem("adminButtonsVisible") !== "false";
+let adminButtonsVisible = cacheGet("adminButtonsVisible") !== "false";
 let currentUser = null;
 
 const ADMIN_UID = "INfIWLQPeBPpPbhQW1DKnkJv3Wr2";
@@ -1111,7 +1181,7 @@ const ADMIN_UID = "INfIWLQPeBPpPbhQW1DKnkJv3Wr2";
 function toggleAdminButtons() {
     if (!adminUnlocked) return;
     adminButtonsVisible = !adminButtonsVisible;
-    localStorage.setItem("adminButtonsVisible", String(adminButtonsVisible));
+    cacheSet("adminButtonsVisible", String(adminButtonsVisible));
 
     const button = document.getElementById("adminButtonsToggle");
     if (button) button.textContent = adminButtonsVisible
@@ -1135,7 +1205,7 @@ function updateAdminButtonsToggle() {
 
 
 let entries = [];
-console.log("LOCAL PICKER DATA:", localStorage.getItem("pickerEntries"));
+
 
 let loadingEntries = [];
 let routeLoadingEntries = [];
@@ -1143,12 +1213,13 @@ let vanDetailsEntries = [];
 
 try {
     vanDetailsEntries = JSON.parse(
-        localStorage.getItem("vanDetailsEntries")
+        cacheGet("vanDetailsEntries")
     ) || [];
 
     if (!Array.isArray(vanDetailsEntries)) {
         vanDetailsEntries = [];
     }
+    vanDetailsEntries = vanDetailsEntries.filter(record => record && typeof record === "object");
 } catch (error) {
     vanDetailsEntries = [];
 }
@@ -1160,31 +1231,34 @@ let timerInterval = null;
 // LOAD SAVED DATA
 
 try {
-    entries = JSON.parse(localStorage.getItem("pickerEntries")) || [];
+    entries = JSON.parse(cacheGet("pickerEntries")) || [];
     if (!Array.isArray(entries)) entries = [];
+    entries = entries.filter(record => record && typeof record === "object");
 } catch (error) {
     entries = [];
 }
 
 try {
-    loadingEntries = JSON.parse(localStorage.getItem("loadingEntries")) || [];
+    loadingEntries = JSON.parse(cacheGet("loadingEntries")) || [];
     if (!Array.isArray(loadingEntries)) loadingEntries = [];
+    loadingEntries = loadingEntries.filter(record => record && typeof record === "object");
 } catch (error) {
     loadingEntries = [];
 }
 
 try {
     routeLoadingEntries = JSON.parse(
-        localStorage.getItem("routeLoadingEntries")
+        cacheGet("routeLoadingEntries")
     ) || [];
     if (!Array.isArray(routeLoadingEntries)) routeLoadingEntries = [];
+    routeLoadingEntries = routeLoadingEntries.filter(record => record && typeof record === "object");
 } catch (error) {
     routeLoadingEntries = [];
 }
 
 try {
     activeRouteTimer = JSON.parse(
-        localStorage.getItem("activeRouteTimer")
+        cacheGet("activeRouteTimer")
     ) || null;
 } catch (error) {
     activeRouteTimer = null;
@@ -1208,167 +1282,55 @@ let vegShiftUnsubscribe = null;
 let editingVegShiftId = null;
 let shiftHistoryUnsubscribe = null;
 
-async function startLoadingSync() {
-    try {
-        const migrationKey = "loadingEntriesMigratedToFirebase";
-
-        if (localStorage.getItem(migrationKey) !== "yes") {
-
-            const batchOfLocalRecords = [...loadingEntries];
-
-            for (const record of batchOfLocalRecords) {
-                await db.collection("loadingEntries")
-                    .doc(String(record.id))
-                    .set(record);
-            }
-
-            localStorage.setItem(migrationKey, "yes");
-        }
-
-        if (loadingUnsubscribe) {
-            loadingUnsubscribe();
-            loadingUnsubscribe = null;
-        }
-
-        loadingUnsubscribe = db.collection("loadingEntries")
-            .onSnapshot(snapshot => {
-
-                loadingEntries = snapshot.docs.map(doc => {
-                    const record = doc.data();
-
-                    return {
-                        ...record,
-                        id: record.id || doc.id
-                    };
-                });
-
-                saveLoadingEntries();
-                renderLoading();
-
-            }, error => {
-                console.error("Loading sync error:", error);
-                alert("Loading records could not sync: " + error.message);
-            });
-
-    } catch (error) {
-        console.error("Loading migration error:", error);
-        alert("Could not transfer existing loading records: " + error.message);
-    }
-}
-  // FIRESTORE SHIFT HISTORY SYNC
-
-async function startShiftHistorySync() {
-
-    if (shiftHistoryUnsubscribe) {
-        shiftHistoryUnsubscribe();
-        shiftHistoryUnsubscribe = null;
-    }
-
-    let firstSnapshot = true;
-
-    shiftHistoryUnsubscribe = db.collection("shiftHistory")
-        .onSnapshot(snapshot => {
-            shiftHistoryEntries = snapshot.docs.map(doc => ({
-                ...doc.data(),
-                id: doc.id
-            }));
-
-            if (firstSnapshot) {
-                firstSnapshot = false;
-            }
-
-            renderShiftHistory();
-
-        }, error => {
-
-            console.error("Shift History sync error:", error);
-
-            const tbody = document.getElementById("shiftHistoryResults");
-
-            if (tbody) {
-                tbody.innerHTML = `
-                    <tr>
-                        <td colspan="9">
-                            Firebase error: ${error.message}
-                        </td>
-                    </tr>
-                `;
-            }
+// Legacy migrations must not overwrite a newer record already on the server.
+async function migrateLegacy(collection, key, records, generation) {
+    if (cacheGet(key) === "yes") return;
+    for (const record of records) {
+        if (generation !== syncGeneration || !currentUser) return;
+        if (!record || record.id == null) continue;
+        const ref = db.collection(collection).doc(String(record.id));
+        await db.runTransaction(async tx => {
+            const doc = await tx.get(ref);
+            if (!doc.exists) tx.set(ref, record);
         });
-
-    const migrationKey = "shiftHistoryMigratedToFirebase";
-
-    try {
-
-        if (localStorage.getItem(migrationKey) !== "yes") {
-
-            const savedHistory = JSON.parse(
-                localStorage.getItem("shiftHistoryEntries") || "[]"
-            );
-
-            for (const entry of savedHistory) {
-
-                if (entry.id) {
-                    await db.collection("shiftHistory")
-                        .doc(String(entry.id))
-                        .set(entry);
-                }
-            }
-
-            localStorage.setItem(migrationKey, "yes");
-        }
-
-    } catch (error) {
-
-        console.error("Could not migrate old Shift History records:", error);
-        alert("Shift History migration error: " + error.message);
-
     }
+    if (generation === syncGeneration) cacheSet(key, "yes");
 }
-    // FIRESTORE VEG SHIFT SYNC
-
+function startLoadingSync() {
+    const old = [...loadingEntries];
+    loadingUnsubscribe = watchCollection("Manual loading", "loadingEntries", (snapshot, confirmed) => {
+        loadingEntries = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.data().id || doc.id }));
+        if (confirmed && cacheGet("loadingEntriesMigratedToFirebase") === "yes") saveLoadingEntries();
+        queueRender(renderLoading);
+    });
+    migrateLegacy("loadingEntries", "loadingEntriesMigratedToFirebase", old, syncGeneration)
+        .catch(error => {
+            console.warn("Manual loading migration not completed:", error);
+            if (currentUser) setSyncState("Manual loading legacy migration", "error");
+        });
+}
+function startShiftHistorySync() {
+    const old = readCache("shiftHistoryEntries", []);
+    shiftHistoryUnsubscribe = watchCollection("Shift history", "shiftHistory", snapshot => {
+        shiftHistoryEntries = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+        queueRender(renderShiftHistory);
+    });
+    migrateLegacy("shiftHistory", "shiftHistoryMigratedToFirebase", Array.isArray(old) ? old : [], syncGeneration)
+        .catch(error => console.warn("Shift history migration not completed:", error));
+}
 function startVegShiftSync() {
-
-    if (vegShiftUnsubscribe) {
-        vegShiftUnsubscribe();
-        vegShiftUnsubscribe = null;
-    }
-
-    vegShiftUnsubscribe = db.collection("vegShiftEntries")
-        .onSnapshot(snapshot => {
-
-            vegShiftEntries = snapshot.docs.map(doc => ({
-                ...doc.data(),
-                id: doc.id
-            }));
-
-            renderVegShiftHistory();
-
-        }, error => {
-
-            console.error("Veg Shift sync error:", error);
-
-            const tbody = document.getElementById("vegShiftResults");
-
-            if (tbody) {
-                tbody.innerHTML = `
-                    <tr>
-                        <td colspan="9">
-                            Firebase error: ${error.message}
-                        </td>
-                    </tr>
-                `;
-            }
-        });
+    vegShiftUnsubscribe = watchCollection("Veg history", "vegShiftEntries", snapshot => {
+        vegShiftEntries = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+        queueRender(renderVegShiftHistory);
+    });
 }
-              
 
-  // RENDER SHIFT HISTORY
+// RENDER SHIFT HISTORY
 
 
 function renderShiftHistory() {
     const tbody = document.getElementById("shiftHistoryResults");
-    const actionsHeading = document.getElementById("routeDeleteHeading");
+    const actionsHeading = document.getElementById("shiftHistoryActionsHeading");
 
     if (!tbody) return;
 
@@ -1499,7 +1461,7 @@ function getVegPerformanceRecords(vegRecords, pickerRecords) {
             kgRate: hours !== null && weight !== null ? weight / hours : null,
             unitRate: hours !== null && units !== null ? units / hours : null
         };
-    }).sort((a, b) => b.date.localeCompare(a.date));
+    }).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
 }
 
 function getVegRateSummary(records) {
@@ -2024,103 +1986,33 @@ async function deleteShiftHistory(id) {
 
     }
 }
-async function startRouteLoadingSync() {
-    try {
-        const migrationKey = "routeLoadingEntriesMigratedToFirebase";
-
-        if (localStorage.getItem(migrationKey) !== "yes") {
-
-            const batchOfLocalRecords = [...routeLoadingEntries];
-
-            for (const record of batchOfLocalRecords) {
-                await db.collection("routeLoadingEntries")
-                    .doc(String(record.id))
-                    .set(record);
-            }
-
-            localStorage.setItem(migrationKey, "yes");
-        }
-
-        if (routeLoadingUnsubscribe) {
-            routeLoadingUnsubscribe();
-            routeLoadingUnsubscribe = null;
-        }
-
-        routeLoadingUnsubscribe = db.collection("routeLoadingEntries")
-            .onSnapshot(snapshot => {
-
-                routeLoadingEntries = snapshot.docs.map(doc => {
-                    const record = doc.data();
-
-                    return {
-                        ...record,
-                        id: record.id || doc.id
-                    };
-                });
-
-                saveRouteLoadingEntries();
-                renderRouteLoading();
-                ["Frozen", "Ambient"].forEach(area => updateRouteSuggestions(getRouteTimerElements(area)));
-
-            }, error => {
-                console.error("Route loading sync error:", error);
-                alert("Route loading records could not sync: " + error.message);
-            });
-
-    } catch (error) {
-        console.error("Route loading migration error:", error);
-        alert("Could not transfer existing route records: " + error.message);
-    }
+function startRouteLoadingSync() {
+    const old = [...routeLoadingEntries];
+    routeLoadingUnsubscribe = watchCollection("Route history", "routeLoadingEntries", (snapshot, confirmed) => {
+        routeLoadingEntries = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.data().id || doc.id }));
+        if (confirmed && cacheGet("routeLoadingEntriesMigratedToFirebase") === "yes") saveRouteLoadingEntries();
+        queueRender(renderRouteLoading);
+        ["Frozen", "Ambient"].forEach(area => updateRouteSuggestions(getRouteTimerElements(area)));
+    });
+    migrateLegacy("routeLoadingEntries", "routeLoadingEntriesMigratedToFirebase", old, syncGeneration)
+        .catch(error => {
+            console.warn("Route history migration not completed:", error);
+            if (currentUser) setSyncState("Route history legacy migration", "error");
+        });
 }
-  async function startVanDetailsSync() {
-    try {
-        const migrationKey = "vanDetailsMigratedToFirebase";
-
-        if (localStorage.getItem(migrationKey) !== "yes") {
-
-            const batchOfLocalRecords = [...vanDetailsEntries];
-
-            for (const record of batchOfLocalRecords) {
-                await db.collection("vanDetails")
-                    .doc(String(record.id))
-                    .set(record);
-            }
-
-            localStorage.setItem(migrationKey, "yes");
-        }
-
-        if (vanDetailsUnsubscribe) {
-            vanDetailsUnsubscribe();
-            vanDetailsUnsubscribe = null;
-        }
-
-        vanDetailsUnsubscribe = db.collection("vanDetails")
-            .onSnapshot(snapshot => {
-
-                vanDetailsEntries = snapshot.docs.map(doc => {
-                    const record = doc.data();
-
-                    return {
-                        ...record,
-                        id: record.id || doc.id
-                    };
-                });
-
-                saveVanDetailsEntries();
-                renderVanDetails();
-              renderRouteLoading();
-
-            }, error => {
-                console.error("Van details sync error:", error);
-                alert("Van details could not sync: " + error.message);
-            });
-
-    } catch (error) {
-        console.error("Van details migration error:", error);
-        alert("Could not transfer existing van details: " + error.message);
-    }
+function startVanDetailsSync() {
+    const old = [...vanDetailsEntries];
+    vanDetailsUnsubscribe = watchCollection("Van details", "vanDetails", (snapshot, confirmed) => {
+        vanDetailsEntries = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.data().id || doc.id }));
+        if (confirmed && cacheGet("vanDetailsMigratedToFirebase") === "yes") saveVanDetailsEntries();
+        queueRender(renderVanDetails, renderRouteLoading);
+    });
+    migrateLegacy("vanDetails", "vanDetailsMigratedToFirebase", old, syncGeneration)
+        .catch(error => {
+            console.warn("Van details migration not completed:", error);
+            if (currentUser) setSyncState("Van details legacy migration", "error");
+        });
 }
-  
 
 function addVanDetails() {
 
@@ -2168,7 +2060,7 @@ function addVanDetails() {
             document.getElementById("vanDetailsWeight").value = "";
             document.getElementById("vanDetailsUnits").value = "";
 vanDetailsEntries.push(record);
-localStorage.setItem("vanDetailsEntries", JSON.stringify(vanDetailsEntries));
+cacheSet("vanDetailsEntries", JSON.stringify(vanDetailsEntries));
 renderVanDetails();
             alert("Van details saved successfully.");
 
@@ -2192,7 +2084,7 @@ renderVanDetails();
     }
 
     const records = [...vanDetailsEntries].sort((a, b) => {
-        return b.date.localeCompare(a.date) ||
+        return String(b.date || "").localeCompare(String(a.date || "")) ||
                String(a.route).localeCompare(String(b.route));
     });
 
@@ -2339,230 +2231,147 @@ renderVanDetails();
             alert("Could not update van record: " + error.message);
         });
 }
-async function startPickerSync() {
-    try {
-        // Migrate existing records from this device once
-        const migrationKey = "pickerEntriesMigratedToFirebase";
-
-        if (localStorage.getItem(migrationKey) !== "yes") {
-
-            const batchOfLocalRecords = [...entries];
-
-            for (const record of batchOfLocalRecords) {
-                await db.collection("pickerEntries")
-                    .doc(String(record.id))
-                    .set(record);
-            }
-
-            localStorage.setItem(migrationKey, "yes");
-        }
-
-        // Stop any previous listener
-        if (pickerUnsubscribe) {
-            pickerUnsubscribe();
-            pickerUnsubscribe = null;
-        }
-
-        // Listen for records from all devices
-        pickerUnsubscribe = db.collection("pickerEntries")
-            .onSnapshot(snapshot => {
-
-                entries = snapshot.docs.map(doc => {
-                    const record = doc.data();
-
-                    return {
-                        ...record,
-                        id: record.id || doc.id
-                    };
-                });
-
-                saveEntries();
-                renderEntries();
-
-            }, error => {
-                console.error("Picker sync error:", error);
-                alert("Picker records could not sync: " + error.message);
-            });
-
-    } catch (error) {
-        console.error("Picker migration error:", error);
-        alert("Could not transfer existing picker records: " + error.message);
-    }
+function startPickerSync() {
+    const old = [...entries];
+    pickerUnsubscribe = watchCollection("Picking", "pickerEntries", (snapshot, confirmed) => {
+        entries = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.data().id || doc.id }));
+        if (confirmed && cacheGet("pickerEntriesMigratedToFirebase") === "yes") saveEntries();
+        queueRender(renderEntries);
+    });
+    migrateLegacy("pickerEntries", "pickerEntriesMigratedToFirebase", old, syncGeneration)
+        .catch(error => {
+            console.warn("Picking migration not completed:", error);
+            if (currentUser) setSyncState("Picking legacy migration", "error");
+        });
 }
-
 
 // SAVE DATA
 
 function saveEntries() {
-    localStorage.setItem("pickerEntries", JSON.stringify(entries));
+    cacheSet("pickerEntries", JSON.stringify(entries));
 }
 
 function saveLoadingEntries() {
-    localStorage.setItem("loadingEntries", JSON.stringify(loadingEntries));
+    cacheSet("loadingEntries", JSON.stringify(loadingEntries));
 }
 
 function saveRouteLoadingEntries() {
-    localStorage.setItem(
+    cacheSet(
         "routeLoadingEntries",
         JSON.stringify(routeLoadingEntries)
     );
 }
 function saveVanDetailsEntries() {
-    localStorage.setItem(
+    cacheSet(
         "vanDetailsEntries",
         JSON.stringify(vanDetailsEntries)
     );
 }
-function saveActiveRouteTimer(area) {
-    const timers = activeRouteTimer || {
-        Frozen: null,
-        Ambient: null
-    };
-
-    localStorage.setItem(
-        "activeRouteTimer",
-        JSON.stringify(timers)
-    );
-
-    if (currentUser && area) {
-        db.collection("activeRouteTimers")
-            .doc("current")
-            .update({
-                ["timers." + area]: timers[area]
-            })
-            .catch(error => {
-                console.error("Could not sync " + area + " timer:", error);
-                alert("TIMER SYNC ERROR: " + error.message);
-            });
-    }
+function saveActiveRouteTimer() {
+    cacheSet("activeRouteTimer", JSON.stringify(activeRouteTimer));
 }
-    function startActiveRouteTimerSync() {
-    const timerRef = db.collection("activeRouteTimers").doc("current");
-
-    timerRef.get().then(doc => {
-        if (!doc.exists) {
-            return timerRef.set({
-                timers: activeRouteTimer || {
-                    Frozen: null,
-                    Ambient: null
-                }
-            });
+function normaliseTimers(timers) {
+    const result = { Frozen: null, Ambient: null };
+    for (const area of Object.keys(result)) {
+        const timer = timers?.[area];
+        if (timer && typeof timer.date === "string" && /^\d{3}$/.test(String(timer.routeNumber)) &&
+            Number.isFinite(Number(timer.startedAt)) && Number(timer.startedAt) > 0) {
+            result[area] = timer;
         }
-    }).then(() => {
-        if (activeRouteTimerUnsubscribe) {
-            activeRouteTimerUnsubscribe();
-        }
-
-        activeRouteTimerUnsubscribe = timerRef.onSnapshot(doc => {
-            if (!doc.exists) return;
-
-            const data = doc.data();
-
-            activeRouteTimer = data.timers || {
-                Frozen: null,
-                Ambient: null
-            };
-
-            localStorage.setItem(
-                "activeRouteTimer",
-                JSON.stringify(activeRouteTimer)
-            );
-
-            ["Frozen", "Ambient"].forEach(area => {
-                const timer = activeRouteTimer[area];
-                const elements = getRouteTimerElements(area);
-
-                if (timer) {
-                    elements.date.value = timer.date;
-                    setTimerRouteNumber(elements, String(timer.routeNumber));
-                    elements.loaders.value = timer.loaders;
-
-                    elements.date.disabled = true;
-                    elements.number.disabled = true;
-                    elements.loaders.disabled = true;
-
-                    updateRouteTimerDisplay(area);
-
-                    if (!timerInterval[area]) {
-                        timerInterval[area] = setInterval(() => {
-                            updateRouteTimerDisplay(area);
-                        }, 1000);
-                    }
-                } else {
-                    if (timerInterval[area]) {
-                        clearInterval(timerInterval[area]);
-                        timerInterval[area] = null;
-                    }
-
-                    // A timer finished on another device: clear its route suffix.
-                    // Unrelated sync updates must not erase a route being typed.
-                    if (elements.number.disabled) {
-                        elements.date.value = shiftDateString();
-                        elements.date.dataset.automaticShiftDate = "true";
-                        setTimerRouteNumber(elements);
-                        elements.loaders.value = "";
-                        elements.status.textContent = "Ready to start";
-                    }
-                    elements.date.disabled = false;
-                    elements.number.disabled = false;
-                    elements.loaders.disabled = false;
-                    elements.display.textContent = "00:00:00";
-                }
-
-                updateRouteTimerButtons(area);
-            });
-
-        }, error => {
-    console.error("Live timer sync error:", error);
-    alert("LIVE TIMER FIREBASE ERROR: " + error.message);
-});
-
-    }).catch(error => {
-    console.error("Could not start live timer sync:", error);
-    alert("LIVE TIMER START ERROR: " + error.message);
-});
     }
+    return result;
+}
+function sameTimer(first, second) {
+    return !!first && !!second && String(first.id) === String(second.id) &&
+        first.date === second.date && String(first.routeNumber) === String(second.routeNumber) &&
+        first.startedAt === second.startedAt;
+}
+function finishRequestKey(area) {
+    return "pendingRouteFinish:" + (currentUser?.uid || "") + ":" + area;
+}
+function getFinishRequest(area) {
+    const request = timerFinishRequests[area];
+    return sameTimer(request?.timer, activeRouteTimer[area]) ? request : null;
+}
+function clearFinishRequest(area) {
+    timerFinishRequests[area] = null;
+    cacheSet(finishRequestKey(area), "null");
+}
+function rememberFinishRequest(area, timer) {
+    const request = getFinishRequest(area) || { timer, finishedAt: Math.max(Number(timer.startedAt), Date.now()) };
+    timerFinishRequests[area] = request;
+    const persisted = cacheSet(finishRequestKey(area), JSON.stringify(request));
+    if (!persisted) {
+        document.getElementById("syncStatus").textContent = "Local storage unavailable — keep the app open until the route is saved.";
+    }
+    return request;
+}
+function syncTimerUI(area) {
+    const timer = activeRouteTimer[area];
+    const el = getRouteTimerElements(area);
+    if (timer) {
+        el.date.value = timer.date;
+        setTimerRouteNumber(el, String(timer.routeNumber));
+        el.loaders.value = timer.loaders;
+        el.date.disabled = el.number.disabled = el.loaders.disabled = true;
+        updateRouteTimerDisplay(area);
+        if (!timerInterval[area]) {
+            timerInterval[area] = setInterval(() => updateRouteTimerDisplay(area), 1000);
+        }
+    } else {
+        clearInterval(timerInterval[area]);
+        timerInterval[area] = null;
+        if (el.number.disabled && pendingTimerAction[area] !== "starting") {
+            el.date.value = shiftDateString();
+            el.date.dataset.automaticShiftDate = "true";
+            el.date.disabled = el.number.disabled = el.loaders.disabled = false;
+            setTimerRouteNumber(el);
+            el.loaders.value = "";
+            el.status.textContent = "Ready to start";
+        }
+        el.display.textContent = "00:00:00";
+    }
+    updateRouteTimerButtons(area);
+}
+function startActiveRouteTimerSync() {
+    const generation = syncGeneration;
+    const timerRef = db.collection("activeRouteTimers").doc("current");
+    setSyncState("Live timers", "connecting");
+    activeRouteTimerUnsubscribe = timerRef.onSnapshot({ includeMetadataChanges: true }, doc => {
+        if (generation !== syncGeneration || !currentUser) return;
+        const confirmed = !doc.metadata.fromCache && !doc.metadata.hasPendingWrites;
+        timerServerReady = confirmed;
+        setSyncState("Live timers", confirmed ? "live" : "connecting");
+        if (!confirmed) {
+            ["Frozen", "Ambient"].forEach(updateRouteTimerButtons);
+            return;
+        }
+        activeRouteTimer = normaliseTimers(doc.exists ? doc.data().timers : null);
+        saveActiveRouteTimer();
+        for (const area of ["Frozen", "Ambient"]) {
+            if (timerFinishRequests[area] && !getFinishRequest(area)) clearFinishRequest(area);
+            syncTimerUI(area);
+        }
+    }, error => {
+        if (generation !== syncGeneration) return;
+        timerServerReady = false;
+        console.error("Live timer sync error:", error);
+        setSyncState("Live timers", "error");
+        ["Frozen", "Ambient"].forEach(updateRouteTimerButtons);
+    });
+}
 
 // STAFF MANAGEMENT - FIRESTORE
 
 function startStaffListener() {
-    if (staffUnsubscribe) {
-        staffUnsubscribe();
-        staffUnsubscribe = null;
-    }
-
-    staffUnsubscribe = db.collection("staff").onSnapshot(snapshot => {
-      const status = document.getElementById("staffStatus");
-
-if (status) {
-    status.textContent = "Firebase connected. Found " + snapshot.size + " staff documents.";
-}
-
-        staffRecords = snapshot.docs
-            .map(doc => {
-                const data = doc.data();
-
-                return {
-                    id: doc.id,
-                    name: String(data.name || data.Name || "").trim()
-                };
-            })
-            .filter(staff => staff.name !== "")
-            .sort((a, b) => a.name.localeCompare(b.name));
-
+    staffUnsubscribe = watchCollection("Staff", "staff", snapshot => {
+        const status = document.getElementById("staffStatus");
+        if (status) status.textContent = "Found " + snapshot.size + " staff documents.";
+        staffRecords = snapshot.docs.map(doc => ({
+            id: doc.id, name: String(doc.data().name || doc.data().Name || "").trim()
+        })).filter(staff => staff.name !== "").sort((a, b) => a.name.localeCompare(b.name));
         staffNames = staffRecords.map(staff => staff.name);
-
-        renderPickerDropdown();
-        renderStaff();
-
-    }, error => {
-        console.error("Staff loading error:", error);
-      const status = document.getElementById("staffStatus");
-
-if (status) {
-    status.textContent = "Firebase error: " + error.message;
-}
-        alert("Could not load staff from Firebase: " + error.message);
+        queueRender(renderPickerDropdown, renderStaff);
     });
 }
 
@@ -3003,7 +2812,7 @@ function addPicker() {
 
 // Convert an existing single active timer to the new structure.
 if (
-    activeRouteTimer &&
+    activeRouteTimer && typeof activeRouteTimer === "object" &&
     !("Frozen" in activeRouteTimer || "Ambient" in activeRouteTimer)
 ) {
     const oldTimer = activeRouteTimer;
@@ -3017,7 +2826,7 @@ if (
         oldTimer.area === "Ambient" ? "Ambient" : "Frozen"
     ] = oldTimer;
 
-} else if (!activeRouteTimer) {
+} else if (!activeRouteTimer || typeof activeRouteTimer !== "object") {
     activeRouteTimer = {
         Frozen: null,
         Ambient: null
@@ -3176,178 +2985,121 @@ function initialiseTimerRouteNumbers() {
     setInterval(refreshTimerShiftDates, 60000);
 }
 
-function startRouteTimer(area) {
-    const legacyAreaSelect = document.getElementById("routeArea");
-
-    area = area || (legacyAreaSelect ? legacyAreaSelect.value : "Frozen");
+async function startRouteTimer(area) {
     area = area === "Ambient" ? "Ambient" : "Frozen";
-
     const elements = getRouteTimerElements(area);
-
-    if (activeRouteTimer[area]) {
-        alert("A " + area + " route timer is already running.");
+    if (!currentUser || pendingTimerAction[area] || activeRouteTimer[area]) return;
+    if (!timerServerReady || !navigator.onLine) {
+        elements.status.textContent = "Waiting for connection — cannot start yet.";
         return;
     }
-
     const date = elements.date.value;
-    const enteredNumber = elements.number.value.trim();
-    const routeNumber = elements.routePrefix
-        ? routeDayPrefix(date) + enteredNumber
-        : enteredNumber;
+    const suffix = elements.number.value.trim();
+    const routeNumber = routeDayPrefix(date) + suffix;
     const loaders = Number(elements.loaders.value);
-
-    if (!date) {
-        alert("Please select a date.");
+    if (!date || !/^\d{2}$/.test(suffix) || !/^\d{3}$/.test(routeNumber)) {
+        alert("Please select a date and enter the last two digits of the route number.");
         return;
     }
-
-    if ((elements.routePrefix && !/^\d{2}$/.test(enteredNumber)) || !/^\d{3}$/.test(routeNumber)) {
-        alert(elements.routePrefix ? "Please enter the last two digits of the route number." : "Please enter a three-digit route number, for example 125.");
-        return;
-    }
-
     if (!Number.isInteger(loaders) || loaders < 1 || loaders > 8) {
         alert("Please select between 1 and 8 loaders.");
         return;
     }
 
-    activeRouteTimer[area] = {
-        id: Date.now() + Math.random(),
-        date: date,
-        area: area,
-        routeNumber: routeNumber,
-        loaders: loaders,
-        startedAt: Date.now()
-    };
-
-    saveActiveRouteTimer(area);
-
-    elements.date.disabled = true;
-    elements.number.disabled = true;
-    elements.loaders.disabled = true;
-
-    if (elements.areaSelect) {
-        elements.areaSelect.disabled = true;
-    }
-
-    updateRouteTimerDisplay(area);
+    const generation = syncGeneration;
+    const candidate = { id: Date.now() + Math.random(), date, area, routeNumber, loaders, startedAt: Date.now() };
+    const ref = db.collection("activeRouteTimers").doc("current");
+    pendingTimerAction[area] = "starting";
+    elements.status.textContent = "Starting — connecting to Firebase…";
     updateRouteTimerButtons(area);
-
-    if (timerInterval[area]) {
-        clearInterval(timerInterval[area]);
+    try {
+        const alreadyRunning = await db.runTransaction(async tx => {
+            const doc = await tx.get(ref);
+            const timers = doc.exists ? doc.data().timers || {} : {};
+            if (timers[area]) return true;
+            tx.set(ref, { timers: { [area]: candidate } }, { merge: true });
+            return false;
+        });
+        if (generation !== syncGeneration) return;
+        elements.status.textContent = alreadyRunning ? "Timer already started on another device — synchronising…" : "Started — synchronising…";
+    } catch (error) {
+        if (generation !== syncGeneration) return;
+        console.error("Timer start failed:", error);
+        elements.status.textContent = "Start not confirmed — reconnect and try again.";
+    } finally {
+        if (generation === syncGeneration) {
+            pendingTimerAction[area] = null;
+            if (!activeRouteTimer[area]) {
+                elements.date.disabled = elements.number.disabled = elements.loaders.disabled = false;
+            }
+            syncTimerUI(area);
+        }
     }
-
-    timerInterval[area] = setInterval(function () {
-        updateRouteTimerDisplay(area);
-    }, 1000);
 }
 
-function finishRouteTimer(area) {
-    const legacyAreaSelect = document.getElementById("routeArea");
-
-    if (!area) {
-        if (legacyAreaSelect) {
-            area = legacyAreaSelect.value;
-        } else {
-            area = activeRouteTimer.Frozen ? "Frozen" : "Ambient";
-        }
-    }
-
+async function finishRouteTimer(area) {
     area = area === "Ambient" ? "Ambient" : "Frozen";
-
     const activeTimer = activeRouteTimer[area];
-
-    if (!activeTimer) return;
-
+    if (!currentUser || !activeTimer || pendingTimerAction[area]) return;
     const elements = getRouteTimerElements(area);
+    const request = rememberFinishRequest(area, activeTimer);
+    const finishedAt = request.finishedAt;
+    const generation = syncGeneration;
 
-    const finishedAt = Date.now();
-    const durationMs = finishedAt - activeTimer.startedAt;
-
-    const date = activeTimer.date;
-    const routeNumber = activeTimer.routeNumber;
+    if (!navigator.onLine || !timerServerReady) {
+        updateRouteTimerDisplay(area);
+        updateRouteTimerButtons(area);
+        return;
+    }
+    const { date, routeNumber } = activeTimer;
     const recordId = date + "_" + routeNumber;
-
     const areaKey = area === "Frozen" ? "frozen" : "ambient";
     const otherKey = area === "Frozen" ? "ambient" : "frozen";
-
     const areaRecord = {
-        startedAt: activeTimer.startedAt,
-        finishedAt: finishedAt,
-        durationMs: durationMs,
-        minutes: durationMs / 60000,
-        loaders: activeTimer.loaders
+        startedAt: activeTimer.startedAt, finishedAt,
+        durationMs: finishedAt - activeTimer.startedAt,
+        minutes: (finishedAt - activeTimer.startedAt) / 60000, loaders: activeTimer.loaders
     };
-
-    elements.finish.disabled = true;
-    elements.status.textContent = "Saving route...";
-
-    const routeRef = db.collection("routeLoadingEntries")
-        .doc(recordId);
-
-    db.runTransaction(async transaction => {
-        const doc = await transaction.get(routeRef);
-        const existing = doc.exists ? doc.data() : {};
-
-        transaction.set(routeRef, {
-            id: recordId,
-            date: date,
-            routeNumber: routeNumber,
-            [areaKey]: areaRecord
-        }, { merge: true });
-
-        return !!existing[otherKey];
-    }).then(otherAlreadyComplete => {
-
-        activeRouteTimer[area] = null;
-        saveActiveRouteTimer(area);
-
-        if (timerInterval[area]) {
-            clearInterval(timerInterval[area]);
-            timerInterval[area] = null;
-        }
-
-        elements.date.value = shiftDateString();
-        elements.date.dataset.automaticShiftDate = "true";
-        setTimerRouteNumber(elements);
-        elements.loaders.value = "";
-
-        elements.display.textContent = "00:00:00";
-        elements.status.textContent = otherAlreadyComplete
-            ? "Both sites complete"
-            : "Saved - waiting for other site";
-
-        elements.date.disabled = false;
-        elements.number.disabled = false;
-        elements.loaders.disabled = false;
-
-        if (elements.areaSelect) {
-            elements.areaSelect.disabled = false;
-            elements.areaSelect.value = "Frozen";
-        }
-
-        updateRouteTimerButtons(area);
-
+    const timerRef = db.collection("activeRouteTimers").doc("current");
+    const routeRef = db.collection("routeLoadingEntries").doc(recordId);
+    pendingTimerAction[area] = "saving";
+    updateRouteTimerDisplay(area);
+    updateRouteTimerButtons(area);
+    try {
+        const complete = await db.runTransaction(async tx => {
+            const timerDoc = await tx.get(timerRef);
+            const routeDoc = await tx.get(routeRef);
+            const server = timerDoc.exists ? timerDoc.data().timers?.[area] : null;
+            const existing = routeDoc.exists ? routeDoc.data() : {};
+            if (!sameTimer(server, activeTimer)) {
+                if (existing[areaKey]?.startedAt === activeTimer.startedAt) return !!existing[otherKey];
+                throw new Error("Timer changed on another device. No record overwritten.");
+            }
+            if (existing[areaKey]?.startedAt !== activeTimer.startedAt) {
+                tx.set(routeRef, { id: recordId, date, routeNumber, [areaKey]: areaRecord }, { merge: true });
+            }
+            tx.update(timerRef, { ["timers." + area]: null });
+            return !!existing[otherKey];
+        });
+        if (generation !== syncGeneration) return;
+        if (sameTimer(timerFinishRequests[area]?.timer, activeTimer)) clearFinishRequest(area);
+        elements.status.textContent = complete ? "Both sites complete" : "Saved — waiting for other site";
         document.getElementById("filterDate").value = date;
-
-        renderEntries();
-
-        alert(otherAlreadyComplete
-            ? "Route saved. Both sites are complete."
-            : "Loading time saved. Waiting for the other site.");
-
-        }, error => {
-        console.error("Error saving combined route:", error);
-
-        elements.finish.disabled = false;
-        elements.status.textContent = "Save failed - route still active";
-
-        alert("SAVE ERROR: " + error.code + " - " + error.message);
-    });
+        queueRender(renderEntries);
+    } catch (error) {
+        if (generation !== syncGeneration) return;
+        console.error("Route finish not confirmed:", error);
+        elements.status.textContent = "Save not confirmed — retry when connected. Finish time retained.";
+    } finally {
+        if (generation === syncGeneration) {
+            pendingTimerAction[area] = null;
+            syncTimerUI(area);
+        }
+    }
 }
 
 function formatDuration(milliseconds) {
-    const totalSeconds = Math.floor(milliseconds / 1000);
+    const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
     const hours = Math.floor(totalSeconds / 3600);
     const minutes = Math.floor((totalSeconds % 3600) / 60);
     const seconds = totalSeconds % 60;
@@ -3414,10 +3166,14 @@ function updateRouteTimerDisplay(area) {
     if (!activeTimer) return;
 
     const elements = getRouteTimerElements(area);
-    const elapsed = Date.now() - activeTimer.startedAt;
-
-    elements.display.textContent = formatDuration(elapsed);
-    elements.status.textContent = "LOADING IN PROGRESS";
+    const request = getFinishRequest(area);
+    const elapsed = (request ? request.finishedAt : Date.now()) - activeTimer.startedAt;
+    const status = pendingTimerAction[area] === "saving" ? "Saving route…"
+        : request ? "Finish time retained — retry save when connected"
+        : "LOADING IN PROGRESS";
+    const duration = formatDuration(elapsed);
+    if (elements.display.textContent !== duration) elements.display.textContent = duration;
+    if (elements.status.textContent !== status) elements.status.textContent = status;
 
     const destination = routeDestinationName(activeTimer.routeNumber);
     if (elements.destination) {
@@ -3427,138 +3183,45 @@ function updateRouteTimerDisplay(area) {
         elements.destination.classList.remove("hidden");
     }
 
-    elements.details.textContent =
-        area + " | Route " + activeTimer.routeNumber +
+    const details = area + " | Route " + activeTimer.routeNumber +
         (elements.destination ? "" : " – " + destination) +
         " | " + activeTimer.loaders + " loader(s) | Started " +
         formatClock(activeTimer.startedAt);
+    if (elements.details.textContent !== details) elements.details.textContent = details;
 }
 
 function updateRouteTimerButtons(area) {
     if (!area) {
-        const hasSeparatePanels =
-            document.getElementById("frozenRouteDate") ||
-            document.getElementById("ambientRouteDate");
-
-        if (hasSeparatePanels) {
-            ["Frozen", "Ambient"].forEach(updateRouteTimerButtons);
-            return;
-        }
-
-        const runningArea = activeRouteTimer.Frozen
-            ? "Frozen"
-            : activeRouteTimer.Ambient
-                ? "Ambient"
-                : null;
-
-        const elements = getRouteTimerElements(
-            runningArea || "Frozen"
-        );
-
-        const running = !!runningArea;
-
-        elements.start.classList.toggle("hidden", running);
-        elements.finish.classList.toggle("hidden", !running);
-        elements.finish.disabled = false;
-
-        if (!running && elements.details) {
-            elements.details.textContent = "No route currently being timed.";
-        }
-
+        ["Frozen", "Ambient"].forEach(updateRouteTimerButtons);
         return;
     }
-
     const elements = getRouteTimerElements(area);
     const running = !!activeRouteTimer[area];
-
+    const busy = !!pendingTimerAction[area];
     elements.start.classList.toggle("hidden", running);
     elements.finish.classList.toggle("hidden", !running);
-    elements.finish.disabled = false;
-
+    elements.start.disabled = busy || !timerServerReady || !navigator.onLine;
+    elements.finish.disabled = busy;
+    elements.finish.textContent = getFinishRequest(area) ? "RETRY SAVE" :
+        area === "Frozen" ? "FINISH FREEZER LOADING" : "FINISH AMBIENT LOADING";
+    // Lock inputs while the start transaction is pending.
+    if (pendingTimerAction[area] === "starting") {
+        elements.date.disabled = elements.number.disabled = elements.loaders.disabled = true;
+    }
     updateRoutePreview(elements);
-
     if (elements.destination && !running) {
         elements.destination.textContent = "";
         elements.destination.classList.add("hidden");
     }
-
-    if (!running && elements.details) {
-        elements.details.textContent = "No route currently being timed.";
-    }
+    if (!running && elements.details) elements.details.textContent = "No route currently being timed.";
 }
-
-// RESTORE TIMERS AFTER REOPENING APP
+window.addEventListener("online", () => updateRouteTimerButtons());
+window.addEventListener("offline", () => updateRouteTimerButtons());
 
 function restoreRouteTimer() {
-    const hasSeparatePanels =
-        document.getElementById("frozenRouteDate") ||
-        document.getElementById("ambientRouteDate");
-
-    if (!hasSeparatePanels) {
-        const area = activeRouteTimer.Frozen
-            ? "Frozen"
-            : activeRouteTimer.Ambient
-                ? "Ambient"
-                : null;
-
-        if (!area) {
-            updateRouteTimerButtons();
-            return;
-        }
-
-        const activeTimer = activeRouteTimer[area];
-        const elements = getRouteTimerElements(area);
-
-        elements.date.value = activeTimer.date;
-        setTimerRouteNumber(elements, String(activeTimer.routeNumber));
-        elements.loaders.value = activeTimer.loaders;
-
-        if (elements.areaSelect) {
-            elements.areaSelect.value = area;
-            elements.areaSelect.disabled = true;
-        }
-
-        elements.date.disabled = true;
-        elements.number.disabled = true;
-        elements.loaders.disabled = true;
-
-        updateRouteTimerDisplay(area);
-        updateRouteTimerButtons();
-
-        timerInterval[area] = setInterval(function () {
-            updateRouteTimerDisplay(area);
-        }, 1000);
-
-        return;
-    }
-
-    ["Frozen", "Ambient"].forEach(function (area) {
-        const activeTimer = activeRouteTimer[area];
-
-        if (!activeTimer) {
-            updateRouteTimerButtons(area);
-            return;
-        }
-
-        const elements = getRouteTimerElements(area);
-
-        elements.date.value = activeTimer.date;
-        setTimerRouteNumber(elements, String(activeTimer.routeNumber));
-        elements.loaders.value = activeTimer.loaders;
-
-        elements.date.disabled = true;
-        elements.number.disabled = true;
-        elements.loaders.disabled = true;
-
-        updateRouteTimerDisplay(area);
-        updateRouteTimerButtons(area);
-
-        timerInterval[area] = setInterval(function () {
-            updateRouteTimerDisplay(area);
-        }, 1000);
-    });
+    activeRouteTimer = normaliseTimers(activeRouteTimer);
+    ["Frozen", "Ambient"].forEach(syncTimerUI);
 }
-
 
 
 // REPORT DATE FILTER
@@ -3791,7 +3454,7 @@ function renderLoading() {
     const filtered = getPeriodLoading();
 
 const sorted = [...filtered].sort((a, b) =>
-    b.date.localeCompare(a.date)
+    String(b.date || "").localeCompare(String(a.date || ""))
 );
 
 
@@ -4517,8 +4180,20 @@ function lockAdmin() {
 // AUTHENTICATION LISTENER
 
 auth.onAuthStateChanged(user => {
+    syncGeneration++;
     currentUser = user;
-    console.log("AUTH STATE CHANGED:", user);
+    syncStates.clear();
+    timerServerReady = false;
+    if (renderFrame !== null) cancelAnimationFrame(renderFrame);
+    renderFrame = null;
+    queuedRenders.clear();
+    ["Frozen", "Ambient"].forEach(area => {
+        clearInterval(timerInterval[area]);
+        timerInterval[area] = null;
+        pendingTimerAction[area] = null;
+        timerFinishRequests[area] = user ? readCache(finishRequestKey(area), null) : null;
+    });
+
 
     if (pickerUnsubscribe) {
         pickerUnsubscribe();
@@ -4553,6 +4228,10 @@ auth.onAuthStateChanged(user => {
     shiftHistoryUnsubscribe = null;
 }
 
+    if (vegShiftUnsubscribe) {
+        vegShiftUnsubscribe();
+        vegShiftUnsubscribe = null;
+    }
     const loginScreen = document.getElementById("loginScreen");
     const mainApp = document.getElementById("mainApp");
     const adminArea = document.getElementById("adminUnlockedArea");
@@ -4563,6 +4242,8 @@ auth.onAuthStateChanged(user => {
         loginScreen.style.display = "none";
 mainApp.style.display = "block";
 showAppTab("dashboard");
+        restoreRouteTimer();
+        updateSyncStatus();
 
         if (adminUnlocked) {
             adminArea.classList.remove("hidden");
@@ -4579,15 +4260,12 @@ showAppTab("dashboard");
       startRouteLoadingSync();
       startActiveRouteTimerSync();
 startVanDetailsSync();
-        renderEntries();
-        renderLoading();
-        renderRouteLoading();
-renderVanDetails();
-      startShiftHistorySync();
-      startVegShiftSync();
-renderVegShiftHistory();
+        startShiftHistorySync();
+        startVegShiftSync();
+        queueRender(renderEntries, renderVanDetails, renderShiftHistory, renderVegShiftHistory);
     } else {
         adminUnlocked = false;
+        ["Frozen", "Ambient"].forEach(area => updateRouteTimerButtons(area));
 
         loginScreen.style.display = "block";
         mainApp.style.display = "none";
@@ -5386,7 +5064,7 @@ function calculateShiftForecast() {
         return { date, day, total };
     }).filter(item =>
         item.day.recorded.size === 3 && item.total > 0
-    ).sort((a, b) => b.date.localeCompare(a.date));
+    ).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
 
     if (!completeDailySplits.length) {
         alert("There are no complete daily Freezer, Ambient and Chiller split records available.");
