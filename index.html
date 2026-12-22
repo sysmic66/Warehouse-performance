@@ -923,7 +923,7 @@ Sign Out
 <div class="stat">Ambient Average<strong id="routeAmbientAverage">0</strong></div>
 </div>
 
-<p class="small">These results show each van route once, with its Freezer and Ambient loading times.</p>
+<p class="small">These results show each van route once, with its Freezer and Ambient loading times and recorded loader counts.</p>
 
 <div class="table-wrap">
 <table>
@@ -931,9 +931,9 @@ Sign Out
 <tr>
 <th>Shift Date</th>
 <th>Route</th>
-<th>Freezer Time</th>
+<th>Freezer Time / Loaders</th>
 <th>Freezer Finish</th>
-<th>Ambient Time</th>
+<th>Ambient Time / Loaders</th>
 <th>Ambient Finish</th>
 <th>Total Weight (kg)</th>
 <th>Total Units</th>
@@ -3572,6 +3572,13 @@ const sorted = [...filtered].sort((a, b) =>
 
 // INDIVIDUAL ROUTE LOADING RESULTS
 
+function formatRouteLoaderCount(record, field, legacyArea) {
+    const count = Number(record[field]?.loaders ?? (record.area === legacyArea ? record.loaders : null));
+    return Number.isInteger(count) && count > 0
+        ? count + (count === 1 ? " loader" : " loaders")
+        : "Loaders not recorded";
+}
+
 function renderRouteLoading() {
     updateRouteTotalsFormAccess();
     const filtered = getPeriodRouteLoading();
@@ -3684,9 +3691,9 @@ function renderRouteLoading() {
         <tr>
             <td>${escapeHTML(formatRecordDate(e.date))}</td>
             <td>${escapeHTML(e.routeNumber)}</td>
-            <td>${hasFrozen ? frozenMinutes.toFixed(1) + " min" : "Pending"}</td>
+            <td>${hasFrozen ? frozenMinutes.toFixed(1) + " min" : "Pending"}${hasFrozen ? `<div class="small">${formatRouteLoaderCount(e, "frozen", "Frozen")}</div>` : ""}</td>
             <td>${frozenFinishTime}</td>
-            <td>${hasAmbient ? ambientMinutes.toFixed(1) + " min" : "Pending"}</td>
+            <td>${hasAmbient ? ambientMinutes.toFixed(1) + " min" : "Pending"}${hasAmbient ? `<div class="small">${formatRouteLoaderCount(e, "ambient", "Ambient")}</div>` : ""}</td>
             <td>${ambientFinishTime}</td>
             <td>${e.totalWeightKg != null ? Number(e.totalWeightKg).toLocaleString() : "-"}</td>
             <td>${e.totalUnits != null ? Number(e.totalUnits).toLocaleString() : "-"}</td>
