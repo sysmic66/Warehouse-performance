@@ -2869,8 +2869,45 @@ function renderPendingPickingRecords() {
         button.textContent = "Add Routes / Units";
         button.addEventListener("click", () => completePickerTotals(entry.id, button));
         card.append(name, details, totals, button);
+        if (adminUnlocked && adminButtonsVisible) {
+            const deleteButton = document.createElement("button");
+            deleteButton.type = "button";
+            deleteButton.className = "danger";
+            deleteButton.textContent = "Delete Pending Record";
+            deleteButton.addEventListener("click", () => deletePendingPicker(entry.id, deleteButton));
+            card.appendChild(deleteButton);
+        }
         container.appendChild(card);
     });
+}
+
+async function deletePendingPicker(id, button) {
+    if (!adminUnlocked || !adminButtonsVisible || !currentUser || currentUser.uid !== ADMIN_UID || button.disabled) return;
+    const entry = entries.find(e => String(e.id) === String(id));
+    if (!entry || !isPendingPicker(entry)) return;
+    if (!confirm("Permanently delete the pending picking record for " + entry.name +
+        " (" + entry.building + ", " + formatRecordDate(entry.date) + ")?")) return;
+
+    button.disabled = true;
+    try {
+        const ref = db.collection("pickerEntries").doc(String(id));
+        await db.runTransaction(async transaction => {
+            if (!adminUnlocked || !currentUser || currentUser.uid !== ADMIN_UID) {
+                throw new Error("Admin access required.");
+            }
+            const snapshot = await transaction.get(ref);
+            if (!snapshot.exists || !isPendingPicker(snapshot.data())) {
+                throw new Error("This record has already been completed or removed.");
+            }
+            transaction.delete(ref);
+        });
+        alert("Pending picking record deleted.");
+    } catch (error) {
+        console.error("Pending picker delete error:", error);
+        alert("Could not delete pending picking record: " + error.message);
+    } finally {
+        button.disabled = false;
+    }
 }
 
 async function completePickerTotals(id, button) {
