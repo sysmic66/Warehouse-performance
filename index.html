@@ -380,16 +380,25 @@ Sign Out
 <option value="Chiller">Chiller</option>
 </select>
 
-<label>Number of Routes</label>
-<input type="number" id="routes" min="1" step="1">
+<div class="loading-grid">
+    <div><label for="pickerStartTime">Start Time</label>
+    <input type="time" id="pickerStartTime" oninput="updatePickingDuration()"></div>
+    <div><label for="pickerFinishTime">Finish Time</label>
+    <input type="time" id="pickerFinishTime" oninput="updatePickingDuration()"></div>
+</div>
+<p class="small" id="pickerDuration" role="status"></p>
 
-<label>Total Units Picked</label>
-<input type="number" id="units" min="1" step="1">
+<label for="routes">Number of Routes (optional for now)</label>
+<input type="number" id="routes" min="1" step="1" placeholder="Enter now or later">
 
-<label>Total Picking Time (minutes)</label>
-<input type="number" id="minutes" min="1" step="1">
+<label for="units">Total Units Picked (optional for now)</label>
+<input type="number" id="units" min="1" step="1" placeholder="Enter now or later">
 
-<button onclick="addPicker()">Add Picker Record</button>
+<button id="savePickerButton" onclick="addPicker()">Save Picker Record</button>
+<p class="small">Leave routes and units blank if you don't have the totals yet.</p>
+<hr>
+<h3>Pending Picking Records</h3>
+<div id="pendingPickerRecords"></div>
 </div>
 <div class="section veg-section">
     <h2>Veg Shift</h2>
@@ -820,7 +829,7 @@ Sign Out
 <h2>Overall Picking Dashboard</h2>
 
 <div class="cards">
-<div class="stat">Picker Entries<strong id="totalEntries">0</strong></div>
+<div class="stat">Completed Picker Entries<strong id="totalEntries">0</strong></div>
 <div class="stat">Total Routes<strong id="totalRoutes">0</strong></div>
 <div class="stat">Total Units<strong id="totalUnits">0</strong></div>
 <div class="stat">Top Freezer Picker<strong id="topFreezerPicker">-</strong></div>
@@ -949,7 +958,7 @@ Sign Out
 
 <div class="section">
 <h2>Picker Results</h2>
-<p class="small">Records are protected from editing and deletion unless Admin Mode is unlocked.</p>
+<p class="small">Add missing totals in the Picking tab. Completed records are protected from editing and deletion unless Admin Mode is unlocked.</p>
   <div style="margin:12px 0;">
     <label for="pickerPersonFilter"><strong>Filter by Person:</strong></label>
     <select id="pickerPersonFilter" onchange="renderEntries()">
@@ -967,7 +976,7 @@ Sign Out
 <div class="table-wrap">
 <table>
 <thead><tr>
-<th>Date</th><th>Picker</th><th>Store</th><th>Routes</th>
+<th>Date</th><th>Picker</th><th>Store</th><th>Start</th><th>Finish</th><th>Routes</th>
 <th>Units</th><th>Minutes</th><th>Avg Mins/Route</th>
 <th>Avg Units/Route</th><th>Units/Hour</th><th>Rating</th>
 <th id="deleteHeading" class="hidden">Actions</th>
@@ -2793,19 +2802,128 @@ function formatClock(timestamp) {
 
 // ADD PICKER RECORD
 
+function pickingDuration(start, finish) {
+    const valid = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+    if (!valid.test(start) || !valid.test(finish)) return 0;
+    const toMinutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+    return (toMinutes(finish) - toMinutes(start) + 1440) % 1440;
+}
+
+function parseOptionalPickerTotal(value) {
+    if (String(value ?? "").trim() === "") return null;
+    const number = Number(value);
+    return Number.isSafeInteger(number) && number > 0 ? number : NaN;
+}
+
+function isPickerRecord(entry) {
+    return !entry.isStoreTotalAdjustment && !entry.isStoreUnitAddition && !entry.isIndependentSiteTotal;
+}
+
+function isPendingPicker(entry) {
+    return isPickerRecord(entry) && entry.pickingStatus === "pending";
+}
+
+function isCompletePicker(entry) {
+    return isPickerRecord(entry) && !isPendingPicker(entry) &&
+        Number.isFinite(Number(entry.routes)) && Number(entry.routes) > 0 &&
+        Number.isFinite(Number(entry.units)) && Number(entry.units) > 0 &&
+        Number.isFinite(Number(entry.minutes)) && Number(entry.minutes) > 0;
+}
+
+function updatePickingDuration() {
+    const start = document.getElementById("pickerStartTime").value;
+    const finish = document.getElementById("pickerFinishTime").value;
+    const duration = pickingDuration(start, finish);
+    document.getElementById("pickerDuration").textContent = duration > 0
+        ? "Picking time: " + duration + " minutes" + (finish < start ? " (finishes next day)" : "")
+        : start && finish ? "Start and finish must be different." : "";
+}
+
+function renderPendingPickingRecords() {
+    const container = document.getElementById("pendingPickerRecords");
+    if (!container) return;
+    const pending = entries.filter(isPendingPicker).sort((a, b) =>
+        String(b.date || "").localeCompare(String(a.date || "")) ||
+        Number(b.id) - Number(a.id));
+    container.replaceChildren();
+    if (!pending.length) {
+        container.textContent = "No pending picking records.";
+        return;
+    }
+    pending.forEach(entry => {
+        const card = document.createElement("div");
+        card.style.cssText = "padding:12px;border-radius:8px;margin:8px 0;background:" +
+            ({Freezer:"#e3f2fd",Ambient:"#fff3e0",Chiller:"#fff9c4"}[entry.building] || "#f2f4f7");
+        const name = document.createElement("strong");
+        name.textContent = entry.name + " · " + entry.building;
+        const details = document.createElement("p");
+        details.className = "small";
+        details.textContent = formatRecordDate(entry.date) + " · " +
+            (entry.startTime || "—") + " – " + (entry.finishTime || "—") +
+            " (" + entry.minutes + " min)";
+        const totals = document.createElement("p");
+        totals.className = "small";
+        totals.textContent = "Routes: " + (entry.routes ?? "Pending") + " · Units: " + (entry.units ?? "Pending");
+        const button = document.createElement("button");
+        button.className = "success";
+        button.textContent = "Add Routes / Units";
+        button.addEventListener("click", () => completePickerTotals(entry.id, button));
+        card.append(name, details, totals, button);
+        container.appendChild(card);
+    });
+}
+
+async function completePickerTotals(id, button) {
+    const entry = entries.find(e => String(e.id) === String(id));
+    if (!currentUser || !entry || !isPendingPicker(entry) || button.disabled) return;
+    const routesText = prompt("Total routes for " + entry.name + ":", entry.routes ?? "");
+    if (routesText === null) return;
+    const unitsText = prompt("Total units for " + entry.name + ":", entry.units ?? "");
+    if (unitsText === null) return;
+    const routes = parseOptionalPickerTotal(routesText);
+    const units = parseOptionalPickerTotal(unitsText);
+    if (!(routes > 0) || !(units > 0)) {
+        alert("Please enter both totals as positive whole numbers.");
+        return;
+    }
+    button.disabled = true;
+    try {
+        const ref = db.collection("pickerEntries").doc(String(id));
+        await db.runTransaction(async transaction => {
+            const snapshot = await transaction.get(ref);
+            if (!snapshot.exists || !isPendingPicker(snapshot.data())) {
+                throw new Error("This record has already been completed or removed.");
+            }
+            transaction.update(ref, { routes, units, pickingStatus: "complete" });
+        });
+        alert("Picking totals saved. The record is now complete.");
+    } catch (error) {
+        console.error("Picker totals save error:", error);
+        alert("Could not save picking totals: " + error.message);
+    } finally {
+        button.disabled = false;
+    }
+}
+
 function addPicker() {
     const date = document.getElementById("entryDate").value;
     const name = document.getElementById("pickerName").value.trim();
     const building = document.getElementById("building").value;
-    const routes = Number(document.getElementById("routes").value);
-    const units = Number(document.getElementById("units").value);
-    const minutes = Number(document.getElementById("minutes").value);
+    const startTime = document.getElementById("pickerStartTime").value;
+    const finishTime = document.getElementById("pickerFinishTime").value;
+    const routes = parseOptionalPickerTotal(document.getElementById("routes").value);
+    const units = parseOptionalPickerTotal(document.getElementById("units").value);
+    const minutes = pickingDuration(startTime, finishTime);
+    const saveButton = document.getElementById("savePickerButton");
 
+    if (!currentUser || saveButton.disabled) return;
     if (!date || !name || !staffNames.includes(name) ||
-        !routes || !units || !minutes ||
-        routes < 1 || units < 1 || minutes < 1 ||
-        !Number.isInteger(routes)) {
-        alert("Please select a picker and enter valid routes, units and picking time.");
+        !["Freezer", "Ambient", "Chiller"].includes(building) || !(minutes > 0)) {
+        alert("Please select a date, picker and store, and enter different valid start and finish times.");
+        return;
+    }
+    if (Number.isNaN(routes) || Number.isNaN(units)) {
+        alert("Routes and units must be positive whole numbers or left blank.");
         return;
     }
 
@@ -2814,29 +2932,34 @@ function addPicker() {
         date,
         name,
         building,
+        startTime,
+        finishTime,
         routes,
         units,
-        minutes
+        minutes,
+        pickingStatus: routes === null || units === null ? "pending" : "complete"
     };
 
+    saveButton.disabled = true;
     db.collection("pickerEntries")
         .doc(String(record.id))
         .set(record)
         .then(() => {
             document.getElementById("filterDate").value = date;
-            document.getElementById("pickerName").value = "";
-            document.getElementById("routes").value = "";
-            document.getElementById("units").value = "";
-            document.getElementById("minutes").value = "";
-
-            alert("Picker record added successfully.");
-
+            ["pickerName", "routes", "units", "pickerStartTime", "pickerFinishTime"].forEach(id => {
+                document.getElementById(id).value = "";
+            });
+            updatePickingDuration();
+            alert(record.pickingStatus === "pending"
+                ? "Picking times saved. Add the missing totals in Pending Picking Records."
+                : "Picker record added successfully.");
             renderEntries();
         })
         .catch(error => {
             console.error("Picker save error:", error);
             alert("Could not save picker record: " + error.message);
-        });
+        })
+        .finally(() => { saveButton.disabled = false; });
 }
 
 // INDIVIDUAL ROUTE TIMER - TWO INDEPENDENT TIMERS
@@ -3420,8 +3543,7 @@ function getRate(entry) {
 
 function getStoreAverage(filtered, building) {
     const storeEntries = filtered.filter(e =>
-        !e.isStoreTotalAdjustment && !e.isIndependentSiteTotal &&
-        (e.building || "Unassigned") === building
+        isCompletePicker(e) && (e.building || "Unassigned") === building
     );
 
     const units = storeEntries.reduce((sum, e) => sum + Number(e.units), 0);
@@ -3433,7 +3555,7 @@ function getStoreAverage(filtered, building) {
 function groupPickerEntries(filtered) {
     const grouped = {};
 
-    filtered.filter(e => !e.isStoreTotalAdjustment && !e.isIndependentSiteTotal).forEach(e => {
+    filtered.filter(isCompletePicker).forEach(e => {
         const building = e.building || "Unassigned";
         const key = building + "|" + e.name.toLowerCase();
 
@@ -3855,7 +3977,7 @@ function editEntry(id) {
     if (!adminUnlocked) return;
 
     const e = entries.find(x => String(x.id) === String(id));
-    if (!e) return;
+    if (!e || !isPickerRecord(e)) return;
 
     const date = prompt("Enter date (YYYY-MM-DD):", e.date);
     if (date === null) return;
@@ -3866,39 +3988,53 @@ function editEntry(id) {
     const building = prompt("Enter store (Freezer, Ambient or Chiller):", e.building);
     if (building === null) return;
 
-    const routes = prompt("Enter number of routes:", e.routes);
-    if (routes === null) return;
+    const routesText = prompt("Enter number of routes (blank if pending):", e.routes ?? "");
+    if (routesText === null) return;
 
-    const units = prompt("Enter total units:", e.units);
-    if (units === null) return;
+    const unitsText = prompt("Enter total units (blank if pending):", e.units ?? "");
+    if (unitsText === null) return;
 
-    const minutes = prompt("Enter total picking minutes:", e.minutes);
-    if (minutes === null) return;
+    const routes = parseOptionalPickerTotal(routesText);
+    const units = parseOptionalPickerTotal(unitsText);
+    const timing = {};
+    if (e.startTime || e.finishTime) {
+        const startTime = prompt("Enter start time (HH:MM):", e.startTime || "");
+        if (startTime === null) return;
+        const finishTime = prompt("Enter finish time (HH:MM):", e.finishTime || "");
+        if (finishTime === null) return;
+        Object.assign(timing, {startTime, finishTime, minutes: pickingDuration(startTime, finishTime)});
+    } else {
+        // Existing records have no start or finish time; keep their actual recorded duration.
+        const minutes = prompt("Enter total picking minutes (legacy record):", e.minutes);
+        if (minutes === null) return;
+        timing.minutes = Number(minutes);
+    }
 
     if (!date || !name.trim() ||
         !["Freezer", "Ambient", "Chiller"].includes(building) ||
-        !Number.isInteger(Number(routes)) || Number(routes) < 1 ||
-        !Number.isFinite(Number(units)) || Number(units) < 1 ||
-        !Number.isFinite(Number(minutes)) || Number(minutes) < 1) {
+        Number.isNaN(routes) || Number.isNaN(units) ||
+        !Number.isFinite(timing.minutes) || timing.minutes < 1 ||
+        (!e.startTime && !e.finishTime && (routes === null || units === null))) {
         alert("Invalid details. No changes have been saved.");
         return;
     }
 
-    Object.assign(e, {
+    const updated = {
         date,
         name: name.trim(),
         building,
-        routes: Number(routes),
-        units: Number(units),
-        minutes: Number(minutes)
-    });
+        routes,
+        units,
+        ...timing,
+        pickingStatus: routes === null || units === null ? "pending" : "complete"
+    };
 
     db.collection("pickerEntries")
         .doc(String(id))
-        .update(e)
+        .update(updated)
         .then(() => {
             alert("Picker record updated.");
-                }, error => {
+        }).catch(error => {
             console.error("Picker update error:", error);
             alert("Could not update picker record: " + error.message);
         });
@@ -4467,7 +4603,7 @@ function renderDailyStoreSplit(filtered) {
         if (!daily[date]) {
             daily[date] = {
                 Freezer: 0, Ambient: 0, Chiller: 0,
-                recordedStores: new Set(), overrides: {},
+                recordedStores: new Set(), pendingStores: new Set(), overrides: {},
                 additions: { Freezer: 0, Ambient: 0, Chiller: 0 },
                 hasAddition: new Set(),
                 additionalSites: { Milk: 0, Veg: 0, Mezz: 0 },
@@ -4484,6 +4620,10 @@ function renderDailyStoreSplit(filtered) {
         }
 
         if (!stores.includes(store)) return;
+        if (isPendingPicker(entry)) {
+            daily[date].pendingStores.add(store);
+            return;
+        }
 
         if (entry.isStoreTotalAdjustment) {
             daily[date].overrides[store] = units;
@@ -4522,7 +4662,7 @@ function renderDailyStoreSplit(filtered) {
     tbody.innerHTML = dates.map(date => {
         const row = daily[date];
         const missing = allSites.filter(site =>
-            stores.includes(site) ? !row.recordedStores.has(site) : !row.recordedAdditionalSites.has(site)
+            stores.includes(site) ? !row.recordedStores.has(site) || row.pendingStores.has(site) : !row.recordedAdditionalSites.has(site)
         );
         const complete = missing.length === 0;
         const mainStoreTotal = stores.reduce((sum, store) => sum + row[store], 0);
@@ -4534,11 +4674,15 @@ function renderDailyStoreSplit(filtered) {
             ? (row[store] / mainStoreTotal * 100).toFixed(1) + "%" : "0.0%";
 
         const splitCell = store => {
+            if (row.pendingStores.has(store)) {
+                return '<td style="background:#fff0df;color:#8a4b08;font-weight:bold;">PENDING' +
+                    (row.recordedStores.has(store) ? '<div>' + row[store].toLocaleString("en-GB") + ' so far</div>' : '') + '</td>';
+            }
             if (!row.recordedStores.has(store)) {
                 return '<td style="background:#fff0df;color:#8a4b08;font-weight:bold;">MISSING</td>';
             }
             let style = "";
-            if (stores.every(site => row.recordedStores.has(site))) {
+            if (!row.pendingStores.size && stores.every(site => row.recordedStores.has(site))) {
                 const values = [...new Set([row.Freezer, row.Ambient, row.Chiller])].sort((a, b) => b - a);
                 const rank = values.indexOf(row[store]);
                 if (values.length === 1) style = "background:#eaf2f8;color:#183153;";
@@ -4577,7 +4721,7 @@ function renderDailyStoreSplit(filtered) {
 
         const status = complete
             ? '<span style="color:#28543a;font-weight:bold;">COMPLETE</span>'
-            : '<span style="color:#8a4b08;font-weight:bold;">INCOMPLETE — missing ' + missing.join(", ") + '</span>';
+            : '<span style="color:#8a4b08;font-weight:bold;">INCOMPLETE — missing or pending ' + missing.join(", ") + '</span>';
 
         return '<tr><td>' + escapeHTML(formatDate(date)) + '</td>' +
             splitCell("Freezer") + splitCell("Ambient") + splitCell("Chiller") +
@@ -4742,10 +4886,12 @@ function completeMissingStoreUnits(date, store) {
 
 function renderEntries() {
     const filtered = getPeriodEntries();
-    const pickerRecords = filtered.filter(e => !e.isStoreTotalAdjustment && !e.isIndependentSiteTotal);
+    renderPendingPickingRecords();
+    const allPickerRecords = filtered.filter(isPickerRecord);
+    const pickerRecords = allPickerRecords.filter(isCompletePicker);
 
     const totalRoutes = pickerRecords.reduce((sum, e) => sum + Number(e.routes), 0);
-    const totalUnits = filtered.filter(e => !e.isIndependentSiteTotal)
+    const totalUnits = filtered.filter(e => !e.isIndependentSiteTotal && !isPendingPicker(e))
         .reduce((sum, e) => sum + Number(e.units), 0);
     const totalMinutes = pickerRecords.reduce((sum, e) => sum + Number(e.minutes), 0);
 
@@ -4796,9 +4942,9 @@ document.getElementById("topChillerPicker").textContent =
     const personSelect = document.getElementById("pickerPersonFilter");
 const last30Mode = document.getElementById("period").value === "last30";
 const pickerFilterSource = last30Mode
-    ? entries.filter(e => !e.isStoreTotalAdjustment && !e.isIndependentSiteTotal)
-    : pickerRecords;
-let personFiltered = last30Mode ? pickerFilterSource : pickerRecords;
+    ? entries.filter(isPickerRecord)
+    : allPickerRecords;
+let personFiltered = pickerFilterSource;
 
 if (personSelect) {
     const selectedPerson = personSelect.value;
@@ -4878,13 +5024,15 @@ const ratingStoreAverages = {
 
     if (sorted.length === 0) {
         results.innerHTML =
-            `<tr><td colspan="${(adminUnlocked && adminButtonsVisible) ? 10 : 9}">No records found for the selected person, store and period</td></tr>`;
+            `<tr><td colspan="${(adminUnlocked && adminButtonsVisible) ? 13 : 12}">No records found for the selected person, store and period</td></tr>`;
     } else {
         results.innerHTML = sorted.map(e => {
             const routes = Number(e.routes);
             const rate = getRate(e);
             const storeAverage = ratingStoreAverages[e.building] || 0;
-            const rating = storeAverage > 0
+            const pending = isPendingPicker(e);
+            const rating = pending ? { label: "Pending totals", className: "average" }
+                : storeAverage > 0
                 ? getPerformanceRating((rate - storeAverage) / storeAverage * 100)
                 : { label: "No average", className: "average" };
 
@@ -4903,12 +5051,14 @@ const ratingStoreAverages = {
                 <td>${escapeHTML(formatRecordDate(e.date))}</td>
                 <td>${escapeHTML(e.name)}</td>
                 <td>${escapeHTML(e.building || "Unassigned")}</td>
-                <td>${routes}</td>
-                <td>${e.units}</td>
+                <td>${escapeHTML(e.startTime || "—")}</td>
+                <td>${escapeHTML(e.finishTime || "—")}</td>
+                <td>${e.routes ?? "—"}</td>
+                <td>${e.units ?? "—"}</td>
                 <td>${e.minutes}</td>
-                <td>${routes > 0 ? (e.minutes / routes).toFixed(1) : 0}</td>
-                <td>${routes > 0 ? (e.units / routes).toFixed(1) : 0}</td>
-                <td>${rate.toFixed(1)}</td>
+                <td>${pending ? "—" : routes > 0 ? (e.minutes / routes).toFixed(1) : 0}</td>
+                <td>${pending ? "—" : routes > 0 ? (e.units / routes).toFixed(1) : 0}</td>
+                <td>${pending ? "—" : rate.toFixed(1)}</td>
                 <td class="${rating.className}">${rating.label}</td>
                 ${deleteCell}
             </tr>`;
@@ -4958,7 +5108,7 @@ function calculateShiftForecast() {
     // 2. HISTORICAL RECORDS
 
     const pickingRecords =
-        Array.isArray(entries) ? entries.filter(e => !e.isStoreTotalAdjustment) : [];
+        Array.isArray(entries) ? entries.filter(isCompletePicker) : [];
 
     const loadingRecords =
         Array.isArray(loadingEntries) ? loadingEntries : [];
@@ -5117,10 +5267,14 @@ function calculateShiftForecast() {
         if (!dailySplits[date]) {
             dailySplits[date] = {
                 Freezer: 0, Ambient: 0, Chiller: 0,
-                recorded: new Set(), overrides: {}, additions: {}
+                recorded: new Set(), pending: false, overrides: {}, additions: {}
             };
         }
         const day = dailySplits[date];
+        if (isPendingPicker(record)) {
+            day.pending = true;
+            return;
+        }
         const units = Number(record.units) || 0;
 
         if (record.isStoreTotalAdjustment) {
@@ -5145,7 +5299,7 @@ function calculateShiftForecast() {
         const total = day.Freezer + day.Ambient + day.Chiller;
         return { date, day, total };
     }).filter(item =>
-        item.day.recorded.size === 3 && item.total > 0
+        !item.day.pending && item.day.recorded.size === 3 && item.total > 0
     ).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
 
     if (!completeDailySplits.length) {
