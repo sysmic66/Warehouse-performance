@@ -383,7 +383,7 @@ Sign Out
 <div class="loading-grid">
     <div><label for="pickerStartTime">Start Time</label>
     <input type="time" id="pickerStartTime" oninput="updatePickingDuration()"></div>
-    <div><label for="pickerFinishTime">Finish Time</label>
+    <div><label for="pickerFinishTime">Finish Time (optional for now)</label>
     <input type="time" id="pickerFinishTime" oninput="updatePickingDuration()"></div>
 </div>
 <p class="small" id="pickerDuration" role="status"></p>
@@ -395,7 +395,7 @@ Sign Out
 <input type="number" id="units" min="1" step="1" placeholder="Enter now or later">
 
 <button id="savePickerButton" onclick="addPicker()">Save Picker Record</button>
-<p class="small">Leave routes and units blank if you don't have the totals yet.</p>
+<p class="small">Save the start time now, then add the finish time, routes or units whenever they are available.</p>
 <hr>
 <h3>Pending Picking Records</h3>
 <div id="pendingPickerRecords"></div>
@@ -2802,9 +2802,12 @@ function formatClock(timestamp) {
 
 // ADD PICKER RECORD
 
+function isValidPickingTime(time) {
+    return /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time || "");
+}
+
 function pickingDuration(start, finish) {
-    const valid = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
-    if (!valid.test(start) || !valid.test(finish)) return 0;
+    if (!isValidPickingTime(start) || !isValidPickingTime(finish)) return 0;
     const toMinutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
     return (toMinutes(finish) - toMinutes(start) + 1440) % 1440;
 }
@@ -2817,6 +2820,11 @@ function parseOptionalPickerTotal(value) {
 
 function isPickerRecord(entry) {
     return !entry.isStoreTotalAdjustment && !entry.isStoreUnitAddition && !entry.isIndependentSiteTotal;
+}
+
+function pickerRecordStatus(entry) {
+    return Number(entry.minutes) > 0 && Number(entry.routes) > 0 && Number(entry.units) > 0
+        ? "complete" : "pending";
 }
 
 function isPendingPicker(entry) {
@@ -2836,7 +2844,8 @@ function updatePickingDuration() {
     const duration = pickingDuration(start, finish);
     document.getElementById("pickerDuration").textContent = duration > 0
         ? "Picking time: " + duration + " minutes" + (finish < start ? " (finishes next day)" : "")
-        : start && finish ? "Start and finish must be different." : "";
+        : start && finish ? "Start and finish must be different."
+        : start ? "Finish time can be added later." : "";
 }
 
 function renderPendingPickingRecords() {
@@ -2859,16 +2868,28 @@ function renderPendingPickingRecords() {
         const details = document.createElement("p");
         details.className = "small";
         details.textContent = formatRecordDate(entry.date) + " · " +
-            (entry.startTime || "—") + " – " + (entry.finishTime || "—") +
-            " (" + entry.minutes + " min)";
+            (entry.startTime || "—") + " – " + (entry.finishTime || "Not finished") +
+            (entry.minutes > 0 ? " (" + entry.minutes + " min)" : " · Awaiting finish time");
         const totals = document.createElement("p");
         totals.className = "small";
         totals.textContent = "Routes: " + (entry.routes ?? "Pending") + " · Units: " + (entry.units ?? "Pending");
-        const button = document.createElement("button");
-        button.className = "success";
-        button.textContent = "Add Routes / Units";
-        button.addEventListener("click", () => completePickerTotals(entry.id, button));
-        card.append(name, details, totals, button);
+        card.append(name, details, totals);
+        if (!entry.finishTime) {
+            const finishButton = document.createElement("button");
+            finishButton.type = "button";
+            finishButton.className = "success";
+            finishButton.textContent = "Add Finish Time";
+            finishButton.addEventListener("click", () => addPickerFinishTime(entry.id, finishButton));
+            card.appendChild(finishButton);
+        }
+        if (entry.routes == null || entry.units == null) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "success";
+            button.textContent = "Add Routes / Units";
+            button.addEventListener("click", () => completePickerTotals(entry.id, button));
+            card.appendChild(button);
+        }
         if (adminUnlocked && adminButtonsVisible) {
             const deleteButton = document.createElement("button");
             deleteButton.type = "button";
@@ -2910,33 +2931,71 @@ async function deletePendingPicker(id, button) {
     }
 }
 
+async function addPickerFinishTime(id, button) {
+    const entry = entries.find(e => String(e.id) === String(id));
+    if (!currentUser || !entry || !isPendingPicker(entry) || entry.finishTime || button.disabled) return;
+    const finishText = prompt("Finish time for " + entry.name + " (HH:MM, 24-hour clock):", "");
+    if (finishText === null) return;
+    const finishTime = finishText.trim();
+    if (!(pickingDuration(entry.startTime, finishTime) > 0)) {
+        alert("Enter a valid finish time different from the start time.");
+        return;
+    }
+    await updatePendingPicker(id, button, latest => {
+        if (latest.finishTime) throw new Error("A finish time has already been saved.");
+        const minutes = pickingDuration(latest.startTime, finishTime);
+        if (!(minutes > 0)) throw new Error("The finish time must differ from the start time.");
+        return { finishTime, minutes };
+    });
+}
+
 async function completePickerTotals(id, button) {
     const entry = entries.find(e => String(e.id) === String(id));
     if (!currentUser || !entry || !isPendingPicker(entry) || button.disabled) return;
-    const routesText = prompt("Total routes for " + entry.name + ":", entry.routes ?? "");
-    if (routesText === null) return;
-    const unitsText = prompt("Total units for " + entry.name + ":", entry.units ?? "");
-    if (unitsText === null) return;
-    const routes = parseOptionalPickerTotal(routesText);
-    const units = parseOptionalPickerTotal(unitsText);
-    if (!(routes > 0) || !(units > 0)) {
-        alert("Please enter both totals as positive whole numbers.");
-        return;
+    const changes = {};
+    if (entry.routes == null) {
+        const text = prompt("Total routes for " + entry.name + " (blank if not yet known):", "");
+        if (text === null) return;
+        const routes = parseOptionalPickerTotal(text);
+        if (Number.isNaN(routes)) { alert("Please enter a positive whole number of routes or leave blank."); return; }
+        if (routes !== null) changes.routes = routes;
     }
+    if (entry.units == null) {
+        const text = prompt("Total units for " + entry.name + " (blank if not yet known):", "");
+        if (text === null) return;
+        const units = parseOptionalPickerTotal(text);
+        if (Number.isNaN(units)) { alert("Please enter a positive whole number of units or leave blank."); return; }
+        if (units !== null) changes.units = units;
+    }
+    if (!Object.keys(changes).length) return;
+    await updatePendingPicker(id, button, latest => {
+        for (const field of Object.keys(changes)) {
+            if (latest[field] != null) throw new Error("A total has already been saved on another device. Check the record again.");
+        }
+        return changes;
+    });
+}
+
+async function updatePendingPicker(id, button, makeChanges) {
+    if (!currentUser || button.disabled) return;
     button.disabled = true;
     try {
         const ref = db.collection("pickerEntries").doc(String(id));
-        await db.runTransaction(async transaction => {
+        const status = await db.runTransaction(async transaction => {
             const snapshot = await transaction.get(ref);
             if (!snapshot.exists || !isPendingPicker(snapshot.data())) {
                 throw new Error("This record has already been completed or removed.");
             }
-            transaction.update(ref, { routes, units, pickingStatus: "complete" });
+            const latest = snapshot.data();
+            const changes = makeChanges(latest);
+            const pickingStatus = pickerRecordStatus({...latest, ...changes});
+            transaction.update(ref, {...changes, pickingStatus});
+            return pickingStatus;
         });
-        alert("Picking totals saved. The record is now complete.");
+        alert(status === "complete" ? "Picking record is now complete." : "Saved. You can add the remaining details later.");
     } catch (error) {
-        console.error("Picker totals save error:", error);
-        alert("Could not save picking totals: " + error.message);
+        console.error("Pending picker save error:", error);
+        alert("Could not save picking details: " + error.message);
     } finally {
         button.disabled = false;
     }
@@ -2950,13 +3009,14 @@ function addPicker() {
     const finishTime = document.getElementById("pickerFinishTime").value;
     const routes = parseOptionalPickerTotal(document.getElementById("routes").value);
     const units = parseOptionalPickerTotal(document.getElementById("units").value);
-    const minutes = pickingDuration(startTime, finishTime);
+    const minutes = finishTime ? pickingDuration(startTime, finishTime) : null;
     const saveButton = document.getElementById("savePickerButton");
 
     if (!currentUser || saveButton.disabled) return;
     if (!date || !name || !staffNames.includes(name) ||
-        !["Freezer", "Ambient", "Chiller"].includes(building) || !(minutes > 0)) {
-        alert("Please select a date, picker and store, and enter different valid start and finish times.");
+        !["Freezer", "Ambient", "Chiller"].includes(building) || !isValidPickingTime(startTime) ||
+        (finishTime && !(minutes > 0))) {
+        alert("Please select a date, picker and store, enter a valid start time and, if known, a different valid finish time.");
         return;
     }
     if (Number.isNaN(routes) || Number.isNaN(units)) {
@@ -2974,7 +3034,7 @@ function addPicker() {
         routes,
         units,
         minutes,
-        pickingStatus: routes === null || units === null ? "pending" : "complete"
+        pickingStatus: pickerRecordStatus({routes, units, minutes})
     };
 
     saveButton.disabled = true;
@@ -2988,7 +3048,7 @@ function addPicker() {
             });
             updatePickingDuration();
             alert(record.pickingStatus === "pending"
-                ? "Picking times saved. Add the missing totals in Pending Picking Records."
+                ? "Picking record saved. Add missing details in Pending Picking Records."
                 : "Picker record added successfully.");
             renderEntries();
         })
@@ -4037,9 +4097,13 @@ function editEntry(id) {
     if (e.startTime || e.finishTime) {
         const startTime = prompt("Enter start time (HH:MM):", e.startTime || "");
         if (startTime === null) return;
-        const finishTime = prompt("Enter finish time (HH:MM):", e.finishTime || "");
+        const finishTime = prompt("Enter finish time (HH:MM, blank if pending):", e.finishTime || "");
         if (finishTime === null) return;
-        Object.assign(timing, {startTime, finishTime, minutes: pickingDuration(startTime, finishTime)});
+        if (!isValidPickingTime(startTime) || (finishTime && !(pickingDuration(startTime, finishTime) > 0))) {
+            alert("Invalid start or finish time.");
+            return;
+        }
+        Object.assign(timing, {startTime, finishTime, minutes: finishTime ? pickingDuration(startTime, finishTime) : null});
     } else {
         // Existing records have no start or finish time; keep their actual recorded duration.
         const minutes = prompt("Enter total picking minutes (legacy record):", e.minutes);
@@ -4050,7 +4114,7 @@ function editEntry(id) {
     if (!date || !name.trim() ||
         !["Freezer", "Ambient", "Chiller"].includes(building) ||
         Number.isNaN(routes) || Number.isNaN(units) ||
-        !Number.isFinite(timing.minutes) || timing.minutes < 1 ||
+        (timing.minutes !== null && (!Number.isFinite(timing.minutes) || timing.minutes < 1)) ||
         (!e.startTime && !e.finishTime && (routes === null || units === null))) {
         alert("Invalid details. No changes have been saved.");
         return;
@@ -4063,7 +4127,7 @@ function editEntry(id) {
         routes,
         units,
         ...timing,
-        pickingStatus: routes === null || units === null ? "pending" : "complete"
+        pickingStatus: pickerRecordStatus({routes, units, ...timing})
     };
 
     db.collection("pickerEntries")
@@ -5068,7 +5132,7 @@ const ratingStoreAverages = {
             const rate = getRate(e);
             const storeAverage = ratingStoreAverages[e.building] || 0;
             const pending = isPendingPicker(e);
-            const rating = pending ? { label: "Pending totals", className: "average" }
+            const rating = pending ? { label: e.finishTime ? "Pending totals" : "Awaiting finish", className: "average" }
                 : storeAverage > 0
                 ? getPerformanceRating((rate - storeAverage) / storeAverage * 100)
                 : { label: "No average", className: "average" };
@@ -5092,7 +5156,7 @@ const ratingStoreAverages = {
                 <td>${escapeHTML(e.finishTime || "—")}</td>
                 <td>${e.routes ?? "—"}</td>
                 <td>${e.units ?? "—"}</td>
-                <td>${e.minutes}</td>
+                <td>${e.minutes ?? "—"}</td>
                 <td>${pending ? "—" : routes > 0 ? (e.minutes / routes).toFixed(1) : 0}</td>
                 <td>${pending ? "—" : routes > 0 ? (e.units / routes).toFixed(1) : 0}</td>
                 <td>${pending ? "—" : rate.toFixed(1)}</td>
