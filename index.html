@@ -351,6 +351,7 @@ Sign Out
     <button type="button" onclick="showAppTab('records')">Picking Records</button>
     <button type="button" onclick="showAppTab('admin')">Admin</button>
     <button type="button" onclick="showAppTab('forecast')">Shift Forecast</button>
+    <button type="button" onclick="showAppTab('rota')">Rota Planner</button>
     <button type="button" onclick="showAppTab('history')">Shift History</button>
     <button type="button" onclick="showAppTab('vegHistory')">Veg History</button>
 
@@ -550,6 +551,17 @@ Sign Out
 
 
 
+<div class="section hidden" id="rotaPlannerSection">
+    <h2>Smart Rota Planner</h2>
+    <p class="small">Import your weekly night rota, confirm skills and availability, then find the fastest feasible shift plan. No historical records are changed.</p>
+    <div id="rotaPlanner"></div>
+</div>
+<div class="section hidden" id="rotaForecastSection">
+    <h2>Smart Rota Forecast</h2>
+    <p class="small">The rota forecast accounts for staff transfers, training, departure times and minimum loading crews. It is separate from the manual forecast below.</p>
+    <div id="rotaForecastResult"><p class="small">Calculate a plan in Rota Planner to see it here.</p></div>
+    <button type="button" onclick="showAppTab('rota')">Open Rota Planner</button>
+</div>
 <div class="section hidden">
     <h2>Shift Planner Forecast</h2>
     <p class="small">Plan workload, staffing and expected shift completion.</p>
@@ -2424,6 +2436,7 @@ function startStaffListener() {
         })).filter(staff => staff.name !== "").sort((a, b) => a.name.localeCompare(b.name));
         staffNames = staffRecords.map(staff => staff.name);
         queueRender(renderPickerDropdown, renderStaff);
+        if (currentAppTab === "rota") rotaPlanner.open();
     });
 }
 
@@ -4555,6 +4568,7 @@ function lockAdmin() {
 // AUTHENTICATION LISTENER
 
 auth.onAuthStateChanged(user => {
+    rotaPlanner.reset();
     syncGeneration++;
     currentUser = user;
     syncStates.clear();
@@ -4665,8 +4679,10 @@ function showAppTab(tabName) {
           
         ],
 
+rota: ["Smart Rota Planner"],
 forecast: [
     "Shift Planner Forecast",
+    "Smart Rota Forecast",
 ],
 
         picking: [
@@ -4725,6 +4741,7 @@ vegHistory: [
     });
 
     updateRouteTotalsFormAccess();
+    if (tabName === "rota") rotaPlanner.open();
     if (tabName === "records") {
         showPickingRecordsView("picker");
     }
@@ -5230,41 +5247,7 @@ const ratingStoreAverages = {
     renderRouteLoading();
 }
 
-function calculateShiftForecast() {
-
-    const $ = id => document.getElementById(id);
-
-    // 1. SHIFT INFORMATION
-
-    const date = $("forecastDate").value;
-    const shiftStart = $("forecastStart").value;
-    const targetFinish = $("forecastFinish").value;
-    const loadingMode = $("forecastLoadingMode").value;
-    const plannedLoading = $("forecastLoadingStart").value;
-    const breakTime = $("forecastBreakStart").value;
-    const breakFinishTime = $("forecastBreakFinish").value;
-
-    const routes = Number($("forecastRoutes").value);
-    const unitsPerRoute = Number($("forecastUnitsPerRoute").value);
-
-    if (!date || !shiftStart || !targetFinish ||
-    (loadingMode === "planned" && !plannedLoading) || !breakTime || !breakFinishTime) {
-        alert("Please complete the shift date and all shift times.");
-        return;
-    }
-
-    if (routes <= 0 || unitsPerRoute <= 0 ||
-        !Number.isFinite(routes) || !Number.isFinite(unitsPerRoute)) {
-        alert("Please enter valid expected routes and average units per route.");
-        return;
-    }
-
-    if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(breakTime) ||
-        !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(breakFinishTime)) {
-        alert("Please enter valid break start and finish times.");
-        return;
-    }
-
+function getWarehouseForecastHistory(date) {
     // 2. HISTORICAL RECORDS
 
     const pickingRecords =
@@ -5275,8 +5258,7 @@ function calculateShiftForecast() {
 
 
     if (!pickingRecords.length) {
-        alert("There are no historical picking records available.");
-        return;
+        throw new Error("There are no historical picking records available.");
     }
 
     // Use the 30 most recent completed Route Performance records for each site.
@@ -5317,9 +5299,161 @@ function calculateShiftForecast() {
     });
 
     if (!routeLoadingStats.Frozen.routes || !routeLoadingStats.Ambient.routes) {
-        alert("The forecast needs completed Freezer and Ambient Route Performance records. It will use up to the 30 most recent completed records for each site.");
+        throw new Error("The forecast needs completed Freezer and Ambient Route Performance records. It will use up to the 30 most recent completed records for each site.");
+    }
+
+    // 5. HISTORICAL PICKING PRODUCTIVITY
+
+    const picking = {
+        Freezer: { units: 0, minutes: 0 },
+        Ambient: { units: 0, minutes: 0 },
+        Chiller: { units: 0, minutes: 0 }
+    };
+
+    pickingRecords.forEach(record => {
+
+        const area = record.building;
+
+        if (!picking[area]) return;
+
+        const units = Number(record.units);
+        const minutes = Number(record.minutes);
+
+        if (units > 0 && minutes > 0) {
+            picking[area].units += units;
+            picking[area].minutes += minutes;
+        }
+    });
+
+    const historicalUnits =
+        picking.Freezer.units +
+        picking.Ambient.units +
+        picking.Chiller.units;
+
+    if (historicalUnits <= 0) {
+        throw new Error("Historical picking records contain no usable units.");
+    }
+
+    // Build complete daily site splits, including full-total corrections
+    // and additional units, then select up to 30 recent records for this weekday.
+    const dailySplits = {};
+    (Array.isArray(entries) ? entries : []).forEach(record => {
+        const date = record.date;
+        if (!date || record.isIndependentSiteTotal) return;
+        const area = record.building;
+        if (!["Freezer", "Ambient", "Chiller"].includes(area)) return;
+
+        if (!dailySplits[date]) {
+            dailySplits[date] = {
+                Freezer: 0, Ambient: 0, Chiller: 0,
+                recorded: new Set(), pending: false, overrides: {}, additions: {}
+            };
+        }
+        const day = dailySplits[date];
+        if (isPendingPicker(record)) {
+            day.pending = true;
+            return;
+        }
+        const units = Number(record.units) || 0;
+
+        if (record.isStoreTotalAdjustment) {
+            day.overrides[area] = units;
+            day.recorded.add(area);
+        } else if (record.isStoreUnitAddition) {
+            day.additions[area] = (day.additions[area] || 0) + units;
+            day.recorded.add(area);
+        } else {
+            day[area] += units;
+            day.recorded.add(area);
+        }
+    });
+
+    const completeDailySplits = Object.entries(dailySplits).map(([date, day]) => {
+        ["Freezer", "Ambient", "Chiller"].forEach(area => {
+            if (Object.prototype.hasOwnProperty.call(day.overrides, area)) {
+                day[area] = day.overrides[area];
+            }
+            day[area] += day.additions[area] || 0;
+        });
+        const total = day.Freezer + day.Ambient + day.Chiller;
+        return { date, day, total };
+    }).filter(item =>
+        !item.day.pending && item.day.recorded.size === 3 && item.total > 0
+    ).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+
+    if (!completeDailySplits.length) {
+        throw new Error("There are no complete daily Freezer, Ambient and Chiller split records available.");
+    }
+
+    const forecastWeekday = new Date(date + "T12:00:00").getDay();
+    const weekdayRecords = completeDailySplits.filter(item =>
+        new Date(item.date + "T12:00:00").getDay() === forecastWeekday
+    );
+    const splitRecordsUsed = (weekdayRecords.length ? weekdayRecords : completeDailySplits).slice(0, 30);
+    const splitUsedWeekdayFallback = weekdayRecords.length === 0;
+
+    const siteShares = {
+        Freezer: 0,
+        Ambient: 0,
+        Chiller: 0
+    };
+    splitRecordsUsed.forEach(item => {
+        ["Freezer", "Ambient", "Chiller"].forEach(area => {
+            siteShares[area] += item.day[area] / item.total;
+        });
+    });
+    ["Freezer", "Ambient", "Chiller"].forEach(area => {
+        siteShares[area] /= splitRecordsUsed.length;
+    });
+
+    const splitDescription = splitUsedWeekdayFallback
+        ? "No complete records for this weekday; using the latest " + splitRecordsUsed.length + " complete daily splits across all weekdays."
+        : "Based on the latest " + splitRecordsUsed.length + " complete " +
+            new Date(date + "T12:00:00").toLocaleDateString("en-GB", { weekday: "long" }) +
+            " daily splits.";
+
+    return { pickingRecords, loadingRecords, routeLoadingStats, picking, siteShares, splitDescription };
+}
+
+function calculateShiftForecast() {
+
+    const $ = id => document.getElementById(id);
+
+    // 1. SHIFT INFORMATION
+
+    const date = $("forecastDate").value;
+    const shiftStart = $("forecastStart").value;
+    const targetFinish = $("forecastFinish").value;
+    const loadingMode = $("forecastLoadingMode").value;
+    const plannedLoading = $("forecastLoadingStart").value;
+    const breakTime = $("forecastBreakStart").value;
+    const breakFinishTime = $("forecastBreakFinish").value;
+
+    const routes = Number($("forecastRoutes").value);
+    const unitsPerRoute = Number($("forecastUnitsPerRoute").value);
+
+    if (!date || !shiftStart || !targetFinish ||
+    (loadingMode === "planned" && !plannedLoading) || !breakTime || !breakFinishTime) {
+        alert("Please complete the shift date and all shift times.");
         return;
     }
+
+    if (routes <= 0 || unitsPerRoute <= 0 ||
+        !Number.isFinite(routes) || !Number.isFinite(unitsPerRoute)) {
+        alert("Please enter valid expected routes and average units per route.");
+        return;
+    }
+
+    if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(breakTime) ||
+        !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(breakFinishTime)) {
+        alert("Please enter valid break start and finish times.");
+        return;
+    }
+
+    let history;
+    try { history = getWarehouseForecastHistory(date); }
+    catch (error) { alert(error.message); return; }
+    const { pickingRecords, loadingRecords, routeLoadingStats, picking, siteShares, splitDescription } = history;
 
     // 3. TIME CALCULATIONS
 
@@ -5381,118 +5515,6 @@ function calculateShiftForecast() {
             return;
         }
     }
-
-    // 5. HISTORICAL PICKING PRODUCTIVITY
-
-    const picking = {
-        Freezer: { units: 0, minutes: 0 },
-        Ambient: { units: 0, minutes: 0 },
-        Chiller: { units: 0, minutes: 0 }
-    };
-
-    pickingRecords.forEach(record => {
-
-        const area = record.building;
-
-        if (!picking[area]) return;
-
-        const units = Number(record.units);
-        const minutes = Number(record.minutes);
-
-        if (units > 0 && minutes > 0) {
-            picking[area].units += units;
-            picking[area].minutes += minutes;
-        }
-    });
-
-    const historicalUnits =
-        picking.Freezer.units +
-        picking.Ambient.units +
-        picking.Chiller.units;
-
-    if (historicalUnits <= 0) {
-        alert("Historical picking records contain no usable units.");
-        return;
-    }
-
-    // Build complete daily site splits, including full-total corrections
-    // and additional units, then select up to 30 recent records for this weekday.
-    const dailySplits = {};
-    (Array.isArray(entries) ? entries : []).forEach(record => {
-        const date = record.date;
-        if (!date || record.isIndependentSiteTotal) return;
-        const area = record.building;
-        if (!["Freezer", "Ambient", "Chiller"].includes(area)) return;
-
-        if (!dailySplits[date]) {
-            dailySplits[date] = {
-                Freezer: 0, Ambient: 0, Chiller: 0,
-                recorded: new Set(), pending: false, overrides: {}, additions: {}
-            };
-        }
-        const day = dailySplits[date];
-        if (isPendingPicker(record)) {
-            day.pending = true;
-            return;
-        }
-        const units = Number(record.units) || 0;
-
-        if (record.isStoreTotalAdjustment) {
-            day.overrides[area] = units;
-            day.recorded.add(area);
-        } else if (record.isStoreUnitAddition) {
-            day.additions[area] = (day.additions[area] || 0) + units;
-            day.recorded.add(area);
-        } else {
-            day[area] += units;
-            day.recorded.add(area);
-        }
-    });
-
-    const completeDailySplits = Object.entries(dailySplits).map(([date, day]) => {
-        ["Freezer", "Ambient", "Chiller"].forEach(area => {
-            if (Object.prototype.hasOwnProperty.call(day.overrides, area)) {
-                day[area] = day.overrides[area];
-            }
-            day[area] += day.additions[area] || 0;
-        });
-        const total = day.Freezer + day.Ambient + day.Chiller;
-        return { date, day, total };
-    }).filter(item =>
-        !item.day.pending && item.day.recorded.size === 3 && item.total > 0
-    ).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
-
-    if (!completeDailySplits.length) {
-        alert("There are no complete daily Freezer, Ambient and Chiller split records available.");
-        return;
-    }
-
-    const forecastWeekday = new Date(date + "T12:00:00").getDay();
-    const weekdayRecords = completeDailySplits.filter(item =>
-        new Date(item.date + "T12:00:00").getDay() === forecastWeekday
-    );
-    const splitRecordsUsed = (weekdayRecords.length ? weekdayRecords : completeDailySplits).slice(0, 30);
-    const splitUsedWeekdayFallback = weekdayRecords.length === 0;
-
-    const siteShares = {
-        Freezer: 0,
-        Ambient: 0,
-        Chiller: 0
-    };
-    splitRecordsUsed.forEach(item => {
-        ["Freezer", "Ambient", "Chiller"].forEach(area => {
-            siteShares[area] += item.day[area] / item.total;
-        });
-    });
-    ["Freezer", "Ambient", "Chiller"].forEach(area => {
-        siteShares[area] /= splitRecordsUsed.length;
-    });
-
-    const splitDescription = splitUsedWeekdayFallback
-        ? "No complete records for this weekday; using the latest " + splitRecordsUsed.length + " complete daily splits across all weekdays."
-        : "Based on the latest " + splitRecordsUsed.length + " complete " +
-            new Date(date + "T12:00:00").toLocaleDateString("en-GB", { weekday: "long" }) +
-            " daily splits.";
 
     const totalExpectedUnits = routes * unitsPerRoute;
 
@@ -6308,6 +6330,407 @@ $("forecastBreakResults").innerHTML = `
         $("forecastResults").classList.remove("hidden");
 
 } // END calculateShiftForecast()
+
+
+// Smart Rota Planner. Private rota details are held in memory only.
+const rotaPlanner = (() => {
+    const jobs = ["Freezer","Ambient","Chiller","Veg","Freezer loading","Ambient loading"];
+    const pickJobs = jobs.slice(0,3);
+    const colours = ["#e3f2fd","#fff3e0","#fff9c4","#e8f5e9","#e3f2fd","#fff3e0"];
+    const days = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+    const $ = id => document.getElementById(id);
+    const esc = value => escapeHTML(String(value ?? ""));
+    const normal = s => String(s ?? "").trim().toLowerCase().replace(/\s+/g," ");
+    const clock = s => { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(s || "")) throw Error("Enter valid start and finish times."); const [h,m]=s.split(":").map(Number); return h*60+m; };
+    // Overnight clock anchored at midday on the selected shift date.
+    const minute = s => { const n=clock(s); return n<720?n+1440:n; };
+    const fmt = n => Number.isFinite(n) ? String(Math.floor(Math.round(n)%1440/60)).padStart(2,"0")+":"+String(Math.round(n)%60).padStart(2,"0") : "Not completed";
+    const dateAdd = (date,n) => { const d=new Date(date+"T12:00:00"); d.setDate(d.getDate()+n); return [d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-"); };
+    const roleManager = role => /manager|team leader/i.test(role);
+    let week=[], people=[], profiles=Object.create(null), importedWeek="", activeDay="", initialized=false, result=null;
+    
+    const profileKey = p => p.name ? normal(p.name) : "unmatched:"+normal(p.raw);
+    function getProfile(p) {
+        const key=profileKey(p);
+        if (!profiles[key]) {
+            const matched=normal(p.name);
+            profiles[key]={skills:pickJobs.filter(job => matched && (entries||[]).some(e=>isCompletePicker(e)&&normal(e.name)===matched&&e.building===job))};
+        }
+        return profiles[key];
+    }
+    // Read only the ODS content.xml entry, without an external spreadsheet service.
+    async function odsXml(buffer) {
+        const u=new Uint8Array(buffer), v=new DataView(buffer);
+        if(u.length>10_000_000 || u.length<22) throw Error("Use an ODS file smaller than 10 MB.");
+        let end=-1;
+        for(let i=u.length-22;i>=Math.max(0,u.length-65557);i--) if(v.getUint32(i,true)===0x06054b50 && i+22+v.getUint16(i+20,true)===u.length){end=i;break;}
+        if(end<0) throw Error("This is not a valid ODS spreadsheet.");
+        let at=v.getUint32(end+16,true); const count=v.getUint16(end+10,true);
+        for(let i=0;i<count;i++){
+            if(at+46>u.length||v.getUint32(at,true)!==0x02014b50) throw Error("Invalid spreadsheet directory.");
+            const method=v.getUint16(at+10,true), size=v.getUint32(at+20,true), expanded=v.getUint32(at+24,true), len=v.getUint16(at+28,true), extra=v.getUint16(at+30,true), comment=v.getUint16(at+32,true), off=v.getUint32(at+42,true);
+            const name=new TextDecoder().decode(u.slice(at+46,at+46+len));
+            if(name==="content.xml"){
+                if(expanded>20_000_000||off+30>u.length||v.getUint32(off,true)!==0x04034b50) throw Error("Spreadsheet content is too large or invalid.");
+                const start=off+30+v.getUint16(off+26,true)+v.getUint16(off+28,true);
+                if(start+size>u.length) throw Error("Incomplete spreadsheet.");
+                const bytes=u.slice(start,start+size);
+                if(method===0)return new TextDecoder().decode(bytes);
+                if(method!==8||typeof DecompressionStream==="undefined")throw Error("ODS import requires a recent Chrome, Edge or Android browser.");
+                const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+                let total=0;const parts=[];
+                try { while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>20_000_000)throw Error("Spreadsheet content is too large.");parts.push(value);} } finally {await reader.cancel().catch(()=>{});}
+                if(total!==expanded)throw Error("Spreadsheet content size mismatch.");
+                return new TextDecoder().decode(await new Blob(parts).arrayBuffer());
+            }
+            at+=46+len+extra+comment;
+        }
+        throw Error("The ODS file has no content.xml.");
+    }
+    function parseRota(xml) {
+        const doc=new DOMParser().parseFromString(xml,"application/xml");
+        if(doc.querySelector("parsererror"))throw Error("Invalid spreadsheet XML.");
+        const T="urn:oasis:names:tc:opendocument:xmlns:table:1.0", O="urn:oasis:names:tc:opendocument:xmlns:office:1.0", X="urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+        const tables=[...doc.getElementsByTagNameNS(T,"table")];
+        const sheet=tables.find(t=>normal(t.getAttributeNS(T,"name"))==="rota")||tables[0];
+        if(!sheet)throw Error("No rota sheet found.");
+        const rows=[...sheet.getElementsByTagNameNS(T,"table-row")].slice(0,120).map(row=>{
+            const cells=[];
+            for(const cell of row.children){
+                if(!["table-cell","covered-table-cell"].includes(cell.localName))continue;
+                let val=[...cell.getElementsByTagNameNS(X,"p")].map(p=>p.textContent).join(" ").trim();
+                const tv=cell.getAttributeNS(O,"time-value");
+                if(tv && !/^\d{1,2}:\d\d$/.test(val)){const m=tv.match(/^PT(?:(\d+)H)?(?:(\d+)M)?/);if(m)val=String(Number(m[1]||0)).padStart(2,"0")+":"+String(Number(m[2]||0)).padStart(2,"0");}
+                const repeat=Math.min(40,Number(cell.getAttributeNS(T,"number-columns-repeated")||1));
+                for(let n=0;n<repeat&&cells.length<40;n++)cells.push(val);
+                if(cells.length>=40)break;
+            }
+            return cells;
+        });
+        const header=rows.findIndex(r=>r.some(c=>normal(c)==="area")&&r.some(c=>normal(c)==="sunday")&&r.some(c=>normal(c)==="friday"));
+        if(header<0)throw Error("Expected a night rota with Area and Sunday–Friday columns.");
+        const title=rows.slice(0,header).flat().find(c=>/nights/i.test(c))||"";
+        const match=title.match(/(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/);
+        let start="";
+        if(match) {const y=Number(match[3])<100?2000+Number(match[3]):Number(match[3]);start=y+"-"+match[2].padStart(2,"0")+"-"+match[1].padStart(2,"0");if(!Number.isFinite(Date.parse(start)))start="";}
+        const areaCol=rows[header].findIndex(c=>normal(c)==="area");
+        const roster=days.map(day=>({day,staff:[],off:[]}));
+        const cols=roster.map(r=>rows[header].findIndex(c=>normal(c)===normal(r.day)));
+        for(const row of rows.slice(header+1)){
+            const role=String(row[areaCol]||"").trim();
+            if(/bude overnight link|^day$/i.test(role))break;
+            if(!/manager|team leader|full time|part time|\d+pm|day off|holiday/i.test(role))continue;
+            roster.forEach((r,i)=>{
+                const col=cols[i];if(col<1)return;
+                const raw=String(row[col]||"").trim();if(!raw)return;
+                if(/day off|holiday/i.test(role)){r.off.push(raw);return;}
+                const st=String(row[col-1]||"").trim().replace(/^(\d):/,"0$1:");
+                const partial=role.match(/(\d{1,2})(am|pm)\s*[-–]\s*(\d{1,2})(am|pm)/i);
+                let end="";
+                if(partial){let hour=Number(partial[3])%12+(partial[4].toLowerCase()==="pm"?12:0);end=String(hour).padStart(2,"0")+":00";}
+                r.staff.push({raw,role,start:st,end});
+            });
+        }
+        roster.forEach(r=>{
+            const seen=new Set(); r.staff.forEach(p=>{p.conflict=r.off.some(n=>normal(n)===normal(p.raw))||seen.has(normal(p.raw));seen.add(normal(p.raw));});
+        });
+        if(!roster.some(r=>r.staff.length))throw Error("No night staff found.");
+        return {start,roster:roster.filter((r,i)=>cols[i]>=0)};
+    }
+    function resolveName(raw) {
+        const names=Array.isArray(staffNames)?staffNames:[];
+        const exact=names.filter(n=>normal(n)===normal(raw));
+        if(exact.length===1)return exact[0];
+        const first=names.filter(n=>normal(n).split(" ")[0]===normal(raw));
+        return first.length===1?first[0]:"";
+    }
+    function person(raw,role,start,end,conflict=false){
+        return {raw,role,name:resolveName(raw),start,end:end||$("rotaTarget").value,active:!roleManager(role)&&!conflict,lock:"",conflict};
+    }
+    function clearResult(){
+        result=null;
+        if($("rotaResult"))$("rotaResult").innerHTML='<p class="small">Calculate a new plan after changing staffing or workload.</p>';
+        $("rotaForecastResult").innerHTML='<p class="small">Calculate a plan in Rota Planner to see it here.</p>';
+    }
+    function status(msg){$("rotaStatus").textContent=msg;}
+    function setDay(day){
+        activeDay=day;
+        const selected=week.find(r=>r.day===day);
+        if(!selected)return;
+        people=selected.staff.map(p=>person(p.raw,p.role,p.start,p.end,p.conflict));
+        if(importedWeek)$("rotaDate").value=dateAdd(importedWeek,(days.indexOf(day)-new Date(importedWeek+"T12:00:00").getDay()+7)%7);
+        $("rotaDay").value=day;
+        clearResult();renderPeople();
+        status(selected.staff.length+" scheduled staff. "+selected.off.length+" day-off/holiday entries excluded. Confirm name matches, duties and skills.");
+    }
+    function renderPeople(){
+        const names=Array.isArray(staffNames)?staffNames:[];
+        $("rotaPeople").innerHTML=people.length?people.map((p,i)=>{
+            const prof=getProfile(p);
+            return '<div class="stat rota-person"><div class="rota-person-title"><strong>'+esc(p.raw)+'</strong> <span class="small">'+esc(p.role)+'</span><label><input type="checkbox" data-i="'+i+'" data-change="active" '+(p.active?"checked":"")+'> Available</label></div>'+
+                (p.conflict?'<p class="small" style="color:#a33">Conflicting or duplicate rota entry — check before enabling.</p>':'')+
+                '<label>Match existing staff record</label><select data-i="'+i+'" data-change="name"><option value="">Unmatched / use store average</option>'+[...new Set([...names,...(p.name?[p.name]:[])])].map(n=>'<option value="'+esc(n)+'" '+(n===p.name?"selected":"")+'>'+esc(n)+'</option>').join("")+'</select>'+
+                '<div class="rota-grid"><label>Available from<input type="time" data-i="'+i+'" data-change="start" value="'+esc(p.start)+'"></label><label>Available until<input type="time" data-i="'+i+'" data-change="end" value="'+esc(p.end)+'"></label></div>'+
+                '<div class="small">Confirmed skills (tick all permitted jobs)</div><div class="rota-skills">'+jobs.map((job,j)=>'<label style="background:'+colours[j]+'"><input type="checkbox" data-i="'+i+'" data-skill="'+j+'" '+(prof.skills.includes(job)?"checked":"")+'>'+esc(job)+'</label>').join("")+'</div>'+
+                '<label>Lock first task (until complete)</label><select data-i="'+i+'" data-change="lock"><option value="">Auto allocate</option>'+jobs.map(job=>'<option '+(p.lock===job?"selected":"")+'>'+esc(job)+'</option>').join("")+'</select>'+
+                '<button type="button" data-remove="'+i+'" style="background:#666">Remove from this plan</button></div>';
+        }).join(""):'<p class="small">Import an ODS rota or add staff manually.</p>';
+    }
+    function readSettings(){
+        const value=id=>$(id).value;
+        const num=(id,min,max,integer=false,optional=false)=>{
+            if(optional&&value(id)==="")return null;
+            const n=Number(value(id)); if(value(id)===""||!Number.isFinite(n)||n<min||n>max||(integer&&!Number.isInteger(n)))throw Error("Check "+$(id).closest("label").textContent.trim()+".");
+            return n;
+        };
+        const date=value("rotaDate");if(!date)throw Error("Select a shift date.");
+        const start=minute(value("rotaStart")), target=minute(value("rotaTarget")), now=value("rotaNow")?minute(value("rotaNow")):null;
+        const loading=minute(value("rotaLoading")), brk=minute(value("rotaBreak")), brkEnd=minute(value("rotaBreakEnd"));
+        if(target<=start||brkEnd<brk||now!==null&&now>=2160)throw Error("Check the overnight shift and break times.");
+        const routes=num("rotaRoutes",1,1000,true), units=num("rotaUnits",1,100000), veg=num("rotaVeg",0,100000);
+        const hist=getWarehouseForecastHistory(date);
+        const personal=groupPickerEntries(hist.pickingRecords);
+        const avg=pickJobs.map(j=>hist.picking[j].minutes>0?hist.picking[j].units/hist.picking[j].minutes*60:0);
+        const vegSummary=getVegRateSummary(getLast30DaysRecords(getVegPerformanceRecords(vegShiftEntries,entries)));
+        const loaderRates=["Frozen","Ambient"].map(j=>60*hist.routeLoadingStats[j].routes/hist.routeLoadingStats[j].labourMinutes);
+        if(now===null&&jobs.some((_,i)=>value("rotaRemaining"+i)!==""))throw Error("Enter Plan from time when overriding remaining work.");
+        const remaining=pickJobs.map((j,i)=>num("rotaRemaining"+i,0,1000000,false,true)??routes*units*hist.siteShares[j]);
+        remaining.push(num("rotaRemaining3",0,100000,false,true)??veg);
+        const frozen=num("rotaRemaining4",0,routes,true,true)??routes, ambient=num("rotaRemaining5",0,routes,true,true)??routes;
+        if(frozen>ambient)throw Error("Ambient remaining vans must be at least the Freezer remaining vans.");
+        remaining.push(frozen,ambient);
+        if(remaining[3]>0&&!(vegSummary.kgRate>0))throw Error("No usable Veg History rate in the last 30 days. Enter zero Veg work only if none is required.");
+        const min=[num("rotaMinF",1,8,true),num("rotaMinA",1,8,true)];
+        const max=[num("rotaMaxF",1,8,true),num("rotaMaxA",1,8,true)];
+        if(min.some((m,i)=>m>max[i]))throw Error("Maximum crew must be at least minimum crew.");
+        const roster=people.filter(p=>p.active).map(p=>{
+            const prof=getProfile(p);const from=minute(p.start),until=minute(p.end);
+            if(until<=from)throw Error("Check "+p.raw+"'s availability times.");
+            const skill=jobs.map(j=>prof.skills.includes(j));
+            const rates=pickJobs.map((j,i)=>{
+                const found=personal.find(x=>normal(x.name)===normal(p.name)&&x.building===j&&x.rate>0);
+                return found?found.rate:avg[i];
+            }).concat(vegSummary.kgRate||0,...loaderRates);
+            if(p.lock && !prof.skills.includes(p.lock))throw Error(p.raw+" is locked to a job without a confirmed skill.");
+            return {...p,from,until,skill,rates,lockIndex:jobs.indexOf(p.lock)};
+        });
+        if(!roster.length)throw Error("No available operational staff selected.");
+        const identity=roster.map(p=>normal(p.name||p.raw));
+        if(new Set(identity).size!==identity.length)throw Error("Two available staff rows refer to the same person. Remove or correct the duplicate.");
+        for(let j=0;j<6;j++)if(remaining[j]>0&&roster.filter(p=>p.skill[j]&&p.rates[j]>0).length<(j>=4?min[j-4]:1))throw Error("Not enough confirmed trained staff for "+jobs[j]+".");
+        return {date,start,target,now,loading,brk,brkEnd,remaining,min,max,roster,afterPicking:value("rotaMode")==="afterPicking",description:hist.splitDescription,avg,vegRate:vegSummary.kgRate,loaderRates,personal,split:hist.siteShares,routes,units,veg};
+    }
+    // Deterministic minute-resolution simulation. No worker can appear in two crews.
+    // Staffing is reconsidered on arrival/departure, task completion, break and loading release.
+    function simulate(cfg,seed,trace=false){
+        const {roster,start,target,now,loading,brk,brkEnd,min,max,afterPicking}=cfg;
+        const left=cfg.remaining.slice(), total=left.slice(), finish=left.map(v=>v<=1e-6?(now??start):Infinity);
+        let t=now??Math.min(start,...roster.map(p=>p.from));
+        const end=Math.max(target,...roster.map(p=>p.until));
+        let assigned=roster.map(()=>-1), ticks=0, moves=0, lastKey="", last=assigned.slice();
+        const segments=roster.map(()=>[]);
+        let random=seed+1;
+        const rand=()=>{random=(Math.imul(random,1664525)+1013904223)>>>0;return random/4294967296;};
+        const bias=jobs.map((_,j)=>seed===0?1:Math.pow(2,(rand()-.5)*3));
+        const personBias=roster.map(()=>jobs.map(()=>seed===0?1:.85+rand()*.3));
+        let frozenDone=0,ambientDone=0;
+        const initialQueue=total[5]-total[4];
+        const ready=()=>[t>=start,t>=start,t>=start,true, t>=loading||afterPicking, t>=loading||afterPicking].map((v,j)=>v&&left[j]>1e-6&&(j!==4||!afterPicking||left[0]<=1e-6)&&(j!==5||(!afterPicking||left[1]<=1e-6)&&initialQueue+Math.floor(frozenDone+1e-7)>1e-6));
+        function rate(i,j){return roster[i].rates[j]/60;}
+        function allocate(active,eligible){
+            const out=roster.map(()=>-1);
+            const count=jobs.map(()=>0), capacity=jobs.map(()=>0);
+            const valid=(i,j)=>active[i]&&eligible[j]&&roster[i].skill[j]&&rate(i,j)>0&&out[i]===-1&&(roster[i].lockIndex<0||left[roster[i].lockIndex]<=1e-6||roster[i].lockIndex===j);
+            const assign=(i,j)=>{out[i]=j;count[j]++;capacity[j]+=rate(i,j);};
+            // Honour locks while their task is outstanding, even if the job is not ready.
+            for(let i=0;i<roster.length;i++){const j=roster[i].lockIndex;if(j>=0&&valid(i,j)&&(j<4||count[j]<max[j-4]))assign(i,j);}
+            const order=[4,5].sort((a,b)=>(left[b]*bias[b])-(left[a]*bias[a]));
+            for(const j of order){
+                if(!eligible[j])continue;
+                const candidates=roster.map((_,i)=>i).filter(i=>valid(i,j)).sort((a,b)=>{
+                    const score=i=>(assigned[i]===j?2:0)-roster[i].skill.slice(0,4).filter(Boolean).length*.12+personBias[i][j];
+                    return score(b)-score(a);
+                });
+                if(count[j]+candidates.length>=min[j-4])for(const i of candidates.slice(0,Math.max(0,min[j-4]-count[j])))assign(i,j);
+                else { // Not a legal crew; release provisional locked loaders (they remain reserved).
+                    for(let i=0;i<out.length;i++)if(out[i]===j)out[i]=-1;
+                    count[j]=0;capacity[j]=0;
+                }
+            }
+            // Prioritise the largest outstanding labour bottleneck; available staff with
+            // specialist skills are considered before flexible workers.
+            const available=roster.map((_,i)=>i).filter(i=>active[i]&&out[i]===-1)
+                .sort((a,b)=>roster[a].skill.filter(Boolean).length-roster[b].skill.filter(Boolean).length || personBias[b][0]-personBias[a][0]);
+            for(const i of available){
+                let best=-1,score=-1;
+                for(let j=0;j<6;j++){
+                    if(!valid(i,j)||(j>=4&&(count[j]<min[j-4]||count[j]>=max[j-4])))continue;
+                    const mean=j<3?cfg.avg[j]/60:j===3?cfg.vegRate/60:cfg.loaderRates[j-4]/60;
+                    const eff=rate(i,j)/Math.max(mean,.00001);
+                    const s=(left[j]/Math.max(capacity[j]+rate(i,j),.00001))*eff*bias[j]*personBias[i][j]*(assigned[i]===j?1.12:1);
+                    if(s>score){score=s;best=j;}
+                }
+                if(best>=0)assign(i,best);
+            }
+            return out;
+        }
+        for(;t<end&&ticks++<1500;t++){
+            if(left.every(v=>v<=1e-6))break;
+            const paused=t>=brk&&t<brkEnd;
+            const active=roster.map(p=>t>=p.from&&t<p.until&&!paused);
+            const eligible=ready();
+            const key=active.join()+"|"+eligible.join();
+            if(key!==lastKey){assigned=allocate(active,eligible);lastKey=key;}
+            if(trace){
+                assigned.forEach((j,i)=>{
+                    const tag=!active[i]?(paused&&t>=roster[i].from&&t<roster[i].until?"Break":""):(j>=0?jobs[j]:"Standby");
+                    const prev=segments[i].at(-1);
+                    if(tag&&prev&&prev.job===tag&&prev.end===t)prev.end=t+1;
+                    else if(tag)segments[i].push({job:tag,start:t,end:t+1});
+                });
+            }
+            for(let i=0;i<assigned.length;i++)if(assigned[i]>=0&&last[i]>=0&&assigned[i]!==last[i])moves++;
+            last=assigned.slice();
+            const cap=jobs.map(()=>0),counts=jobs.map(()=>0);
+            assigned.forEach((j,i)=>{if(j>=0&&active[i]&&eligible[j]){cap[j]+=rate(i,j);counts[j]++;}});
+            for(let j=0;j<4;j++)left[j]=Math.max(0,left[j]-cap[j]);
+            // Ambient never processes a van before it is fully through Freezer.
+            const queue=Math.max(0,initialQueue+Math.floor(frozenDone+1e-7)-ambientDone);
+            if(counts[4]>=min[0]){const work=Math.min(left[4],cap[4]);left[4]-=work;frozenDone+=work;}
+            if(counts[5]>=min[1]){const work=Math.min(left[5],cap[5],queue);left[5]-=work;ambientDone+=work;}
+            left.forEach((v,j)=>{if(v<=1e-6){left[j]=0;if(!Number.isFinite(finish[j]))finish[j]=t+1;}});
+        }
+        const incomplete=left.reduce((n,v,j)=>n+(total[j]>0?v/total[j]:0),0);
+        const done=incomplete<1e-7, completion=done?Math.max(...finish):Infinity;
+        return {left,finish,completion,segments,moves,score:done?completion+moves*.002:100000+incomplete*1000+moves*.002,seed};
+    }
+    function display(cfg,plan){
+        const done=Number.isFinite(plan.completion);
+        const summary=done?(plan.completion<=cfg.target ? (cfg.target-plan.completion)+" minutes before target" : (plan.completion-cfg.target)+" minutes after target"):"Not all work can finish within the entered staff availability.";
+        const cards=jobs.map((j,i)=>'<div class="stat" style="background:'+colours[i]+'"><div>'+esc(j)+'</div><strong>'+(cfg.remaining[i]>0?fmt(plan.finish[i]):"Not required")+'</strong><div class="small">'+Math.round(cfg.remaining[i]).toLocaleString("en-GB")+' '+(i<3?"units":i===3?"kg":"vans")+(plan.left[i]>.0001?' · '+Math.ceil(plan.left[i])+' remaining':'')+'</div></div>').join("");
+        const rows=cfg.roster.map((p,i)=>'<div class="stat"><strong>'+esc(p.name||p.raw)+'</strong><div class="small">'+esc(p.name&&p.name!==p.raw?p.raw:"")+' '+fmt(p.from)+'–'+fmt(p.until)+'</div>'+ (plan.segments[i].length?plan.segments[i].map(s=>'<div class="rota-move"><span>'+fmt(s.start)+'–'+fmt(s.end)+'</span><span style="background:'+(colours[jobs.indexOf(s.job)]||"#eee")+'">'+esc(s.job)+'</span></div>').join(""):'<p class="small">No work allocated in this planning period.</p>')+'</div>').join("");
+        const timeline=jobs.map((j,i)=>({j,t:plan.finish[i],active:cfg.remaining[i]>0})).filter(e=>e.active&&Number.isFinite(e.t)).sort((a,b)=>a.t-b.t).map(e=>'<div class="rota-move"><span>'+fmt(e.t)+'</span><span>'+esc(e.j)+' complete</span></div>').join("");
+        const fallback=cfg.roster.filter(p=>pickJobs.some((j,i)=>p.skill[i]&&!cfg.personal.some(x=>normal(x.name)===normal(p.name)&&x.building===j&&x.rate>0))).map(p=>p.name||p.raw);
+        const resultHtml='<div class="stat" style="background:'+(done?"#e8f5e9":"#ffebee")+'"><div>Projected shift finish</div><strong style="font-size:1.6em">'+(done?fmt(plan.completion):"Incomplete plan")+'</strong><div>'+esc(summary)+'</div><div class="small">'+esc(cfg.date)+' · '+cfg.roster.length+' available staff · '+cfg.routes+' total routes</div></div>'+
+            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned loading assumes the required picked stock is ready when loading starts. ':'')+'</p>'+
+            '<div class="rota-grid">'+cards+'</div><h3>Completion timeline</h3>'+ (timeline||'<p class="small">No jobs completed.</p>')+
+            '<h3>Staff allocation and movements</h3><div class="rota-grid">'+rows+'</div>';
+        $("rotaResult").innerHTML=resultHtml;
+        $("rotaForecastResult").innerHTML=resultHtml;
+        result={cfg,plan};
+    }
+    async function calculate(token){
+        clearResult();
+        const button=$("rotaRun");button.disabled=true;status("Checking staffing and testing alternative schedules…");
+        try{
+            const cfg=readSettings();
+            let best=null;
+            for(let seed=0;seed<64;seed++){
+                if(seed%8===0)await new Promise(resolve=>setTimeout(resolve,0));
+                const trial=simulate(cfg,seed);
+                if(!best||trial.score<best.score)best=trial;
+            }
+            // Discard an in-flight result if the signed-in session or any input changed.
+            if(token!==calculationToken||!currentUser)return;
+            display(cfg,simulate(cfg,best.seed,true));
+            status(Number.isFinite(best.completion)?"Recommended plan calculated. Change availability, locks or remaining work and recalculate as needed.":"Best available plan is incomplete. Review skills, crew minimums and staff finish times.");
+        }catch(err){if(token===calculationToken)status(err.message||"Could not calculate the plan.");}
+        finally{button.disabled=false;}
+    }
+    let calculationToken=0;
+    function invalidate(){calculationToken++;clearResult();}
+    const input=(id,label,type,value="",extra="")=>'<label>'+label+'<input id="'+id+'" type="'+type+'" value="'+esc(value)+'" '+extra+'></label>';
+    const fromForecast=()=>{
+        const pairs={rotaDate:"forecastDate",rotaStart:"forecastStart",rotaTarget:"forecastFinish",rotaLoading:"forecastLoadingStart",rotaBreak:"forecastBreakStart",rotaBreakEnd:"forecastBreakFinish",rotaRoutes:"forecastRoutes",rotaUnits:"forecastUnitsPerRoute",rotaVeg:"forecastVegWeight",rotaMode:"forecastLoadingMode"};
+        for(const [dest,src] of Object.entries(pairs))if($(src)&&$(src).value)$(dest).value=$(src).value;
+        invalidate();status("Forecast settings copied. Review staffing and calculate.");
+    };
+    function init(){
+        const root=$("rotaPlanner");
+        root.innerHTML='<style>#rotaPlanner input[type=checkbox]{width:auto;margin:0 4px 0 0}#rotaPlanner label{display:block}#rotaPlanner .rota-skills{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}#rotaPlanner .rota-skills label{padding:5px 8px;border-radius:5px;font-size:.85em;display:flex;align-items:center;color:#172b40}#rotaPlanner .rota-person-title{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#rotaPlanner .rota-person-title label{margin-left:auto} .rota-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:8px}.rota-move{display:grid;grid-template-columns:105px 1fr;gap:6px;margin:4px 0;font-size:.88em}.rota-move span:last-child{padding:2px 5px;border-radius:4px;color:#172b40;background:#eee}.rota-person{min-width:0}#rotaPlanner button{max-width:100%}#rotaStatus{white-space:pre-wrap}</style>'+
+            '<h3>1. Weekly rota</h3><label>Import your .ods night rota<input type="file" accept=".ods,application/vnd.oasis.opendocument.spreadsheet" id="rotaFile"></label>'+
+            '<label>Night to plan<select id="rotaDay"><option value="">Manual staffing</option></select></label>'+
+            '<p class="small">Rota names are matched to existing staff records when unambiguous; review suggested matches. Managers and team leaders are reserved unless you enable them. Confirm all skills; historical picking records preselect known stores. Loading and veg skills must be confirmed manually.</p>'+
+            '<h3>2. Workload and shift</h3><button type="button" id="rotaCopy">Copy settings from Shift Forecast</button>'+
+            '<div class="rota-grid">'+input("rotaDate","Shift date","date")+input("rotaStart","Main picking start","time","22:15")+input("rotaTarget","Target finish","time","06:00")+input("rotaLoading","Earliest planned loading start","time","23:45")+input("rotaBreak","Break starts","time","03:00")+input("rotaBreakEnd","Break ends","time","03:45")+
+            input("rotaRoutes","Total routes","number","","min=1 max=1000")+input("rotaUnits","Average units per route","number","","min=1")+input("rotaVeg","Expected veg weight (kg)","number","0","min=0 step=any")+
+            '<label>Loading start method<select id="rotaMode"><option value="afterPicking">When site picking finishes</option><option value="planned">Use planned loading start</option></select></label>'+
+            input("rotaMinF","Min Freezer loaders","number","4","min=1 max=8")+input("rotaMaxF","Max Freezer loaders","number","8","min=1 max=8")+input("rotaMinA","Min Ambient loaders","number","4","min=1 max=8")+input("rotaMaxA","Max Ambient loaders","number","8","min=1 max=8")+'</div>'+
+            '<details><summary><strong>Recalculate an ongoing shift</strong></summary><p class="small">Enter the current time and actual remaining work. Blank fields retain original estimated workload; enter 0 for completed work. Ambient remaining includes vans still at Freezer. Update each staff member’s availability if someone leaves or joins.</p><div class="rota-grid">'+input("rotaNow","Plan from (optional)","time")+
+            jobs.map((job,i)=>input("rotaRemaining"+i,job+" remaining "+(i<3?"units":i===3?"kg":"vans"),"number","","min=0 step="+(i>=4?"1":"any"))).join("")+'</div></details>'+
+            '<h3>3. Available staff and restrictions</h3><p class="small">Check skills and shift end times. A lock reserves a person for that job until it completes; afterwards they can move to another confirmed job. Unticked staff are not assigned. Confirmed skills for matched staff are remembered on this device only. Imported rotas and plans stay in the signed-in session; nothing is written to Firestore.</p>'+
+            '<div class="rota-grid"><label>Add existing staff member<select id="rotaAddSelect"></select></label><button type="button" id="rotaAdd">Add to plan</button></div>'+
+            '<div id="rotaPeople" class="rota-grid"></div><button type="button" id="rotaRun" class="success">Calculate / recalculate rota</button><p id="rotaStatus" role="status" aria-live="polite" class="small"></p><h3>Recommended plan</h3><div id="rotaResult"></div><button type="button" id="rotaOpenForecast">View plan in Shift Forecast</button>';
+        $("rotaDate").value=$("forecastDate").value||shiftDateString();
+        $("rotaCopy").onclick=fromForecast;
+        $("rotaFile").onchange=async e=>{
+            const file=e.target.files[0];if(!file)return;
+            const token=++calculationToken;
+            const user=currentUser?.uid;
+            try{
+                status("Reading rota…");
+                const parsed=parseRota(await odsXml(await file.arrayBuffer()));
+                if(token!==calculationToken||user!==currentUser?.uid)return;
+                week=parsed.roster;importedWeek=parsed.start;
+                $("rotaDay").innerHTML=week.map(r=>'<option value="'+r.day+'">'+r.day+' · '+r.staff.length+' scheduled</option>').join("");
+                const day=days[new Date($("rotaDate").value+"T12:00:00").getDay()];
+                setDay(week.some(r=>r.day===day)?day:week[0].day);
+            }catch(err){if(token===calculationToken)status(err.message||"Unable to import rota.");}
+            finally{e.target.value="";}
+        };
+        $("rotaDay").onchange=e=>{invalidate();setDay(e.target.value);};
+        $("rotaAdd").onclick=()=>{
+            const name=$("rotaAddSelect").value;if(!name)return;
+            if(people.some(p=>normal(p.name||p.raw)===normal(name))){status("This person is already in the plan.");return;}
+            const p=person(name,"Manual",$("rotaStart").value,$("rotaTarget").value);p.name=name;people.push(p);invalidate();renderPeople();
+        };
+        $("rotaPeople").addEventListener("change",e=>{
+            const el=e.target,i=Number(el.dataset.i),p=people[i];if(!p)return;
+            if(el.dataset.skill!==undefined){
+                const prof=getProfile(p),job=jobs[Number(el.dataset.skill)];
+                prof.skills=prof.skills.filter(j=>j!==job);if(el.checked)prof.skills.push(job);
+                if(p.name&&sessionUid) {
+                    const saved=readCache("rotaSkills:"+sessionUid,{});
+                    const safe=Object.assign(Object.create(null),saved&&typeof saved==="object"?saved:{});
+                    safe[normal(p.name)]={skills:prof.skills.slice()};
+                    cacheSet("rotaSkills:"+sessionUid,JSON.stringify(safe));
+                }
+                invalidate();renderPeople();return;
+            }
+            const key=el.dataset.change;if(!["active","name","start","end","lock"].includes(key))return;
+            p[key]=key==="active"?el.checked:el.value;
+            invalidate();if(key==="name")renderPeople();
+        });
+        $("rotaPeople").addEventListener("click",e=>{
+            const index=e.target.dataset.remove;if(index===undefined)return;
+            people.splice(Number(index),1);invalidate();renderPeople();
+        });
+        root.addEventListener("input",e=>{
+            if(e.target.closest("#rotaPeople")||e.target.id==="rotaFile"||e.target.id==="rotaDay"||e.target.id==="rotaAddSelect")return;
+            invalidate();
+        });
+        $("rotaRun").onclick=()=>calculate(++calculationToken);
+        $("rotaOpenForecast").onclick=()=>{if(!result){status("Calculate a plan first.");return;}showAppTab("forecast");$("rotaForecastSection").scrollIntoView({behavior:"smooth"});};
+        clearResult();initialized=true;
+    }
+    let sessionUid=null;
+    function reset(){
+        calculationToken++;week=[];people=[];profiles=Object.create(null);importedWeek="";activeDay="";result=null;sessionUid=null;
+        if(initialized){$("rotaPlanner").innerHTML="";$("rotaForecastResult").innerHTML='<p class="small">Calculate a plan in Rota Planner to see it here.</p>';initialized=false;}
+    }
+    function open(){
+        if(sessionUid!==currentUser?.uid){reset();sessionUid=currentUser?.uid;
+            const saved=readCache("rotaSkills:"+sessionUid,{});
+            if(saved&&typeof saved==="object")for(const [k,v] of Object.entries(saved))if(Array.isArray(v?.skills))profiles[k]={skills:v.skills.filter(j=>jobs.includes(j))};
+        }
+        if(!initialized)init();
+        const select=$("rotaAddSelect"),selected=select.value;
+        select.innerHTML='<option value="">Select staff</option>'+staffNames.map(n=>'<option value="'+esc(n)+'">'+esc(n)+'</option>').join("");
+        select.value=selected;
+        renderPeople();
+    }
+    return {open,reset};
+})();
 
 
 // START APP
