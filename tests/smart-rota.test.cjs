@@ -1,0 +1,185 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+// Execute the production planner in isolation, without Firebase/network or staff data.
+const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const start = html.indexOf('const rotaPlanner = (() => {');
+const end = html.indexOf('\n})();', start);
+assert.ok(start >= 0 && end > start);
+const plannerSource = html.slice(start, end + '\n})();'.length);
+const fields = Object.create(null);
+const context = vm.createContext({
+  document: { getElementById: id => fields[id] ||= { value: '', innerHTML: '' } },
+  staffNames: ['Test Worker'],
+  entries: [],
+  escapeHTML: s => s
+});
+vm.runInContext(plannerSource.replace(
+  'return {open,reset,refreshWorkload};',
+  'globalThis.testPlanner={simulate,renderPeople,followOnJobs,setAssignment,setPeople:(p,pr)=>{people=p;profiles=pr;}};'
+), context);
+const { simulate, renderPeople, setPeople } = context.testPlanner;
+
+const labels = ['Freezer','Ambient','Chiller','Veg','Freezer loading','Ambient loading','BTO','Bude Link'];
+const jobStore = [0,1,2,3,0,1,4,5];
+const rates = [60,60,60,60,30,30,60,60];
+function worker(lock, skills, options = {}) {
+  return {
+    from: 1320, until: 1800, lockIndex: lock, homeIndex: jobStore[lock] ?? -1,
+    nextIndex: -1, next: '', skill: labels.map((_,i) => skills.includes(i) || i === lock),
+    rates: [...rates], ...options
+  };
+}
+function cfg(roster, remaining, options = {}) {
+  return { roster, remaining, start:1335, target:1800, now:null, loading:1335,
+    brk:1620, brkEnd:1650, prepStart:1320, min:[2,2], max:[8,8],
+    afterPicking:true, avg:[60,60,60], vegRate:60, loaderRates:[30,30], ...options };
+}
+function best(config) {
+  let winner;
+  for (let seed=0;seed<64;seed++) {
+    const trial=simulate(config,seed);
+    if (!winner || trial.score < winner.score) winner=trial;
+  }
+  return simulate(config,winner.seed,true);
+}
+const segment = (plan, i, job) => plan.segments[i].find(x => x.job === job);
+function checkInvariants(config, plan) {
+  for (let t=config.now??config.prepStart;t<config.target;t++) {
+    for (const j of [4,5]) {
+      const n=plan.segments.filter(ss=>ss.some(s=>s.job===labels[j]&&s.start<=t&&t<s.end)).length;
+      if(n) assert.ok(n>=config.min[j-4]&&n<=config.max[j-4], 'legal loading crew');
+    }
+  }
+  for (const [i, segments] of plan.segments.entries()) {
+    for (let n=0;n<segments.length;n++) {
+      const s=segments[n], j=labels.indexOf(s.job);
+      assert.ok(s.start>=config.roster[i].from && s.end<=config.roster[i].until);
+      if(n) assert.ok(segments[n-1].end<=s.start);
+      if(j>=0) {
+        assert.ok(config.roster[i].skill[j], 'must have confirmed skill');
+        assert.ok(s.end<=config.brk || s.start>=config.brkEnd);
+        if(j===5) assert.ok(s.start>=plan.finish[1], 'Ambient picking must finish first');
+      }
+    }
+  }
+}
+
+test('Veg, BTO, Bude and Chiller staff join outstanding Ambient picking, then loading',()=>{
+  const roster = [
+    worker(3,[1,5]), worker(3,[1,5]), worker(6,[1,5]), worker(7,[1,5]),
+    worker(2,[1,5]), worker(1,[5]), worker(0,[4,5]), worker(0,[4,5])
+  ];
+  const config = cfg(roster,[180,900,45,120,30,30,90,100]);
+  const plan = best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  for(const [i,j] of [[0,3],[1,3],[2,6],[3,7],[4,2]]) {
+    assert.equal(segment(plan,i,labels[j]).end,plan.finish[j]);
+    assert.equal(segment(plan,i,'Ambient').start,plan.finish[j], 'immediately reassigned');
+    assert.ok(segment(plan,i,'Ambient loading'));
+  }
+  for (const i of [6,7]) {
+    assert.equal(segment(plan,i,'Ambient loading').start,Math.max(plan.finish[0],plan.finish[4],plan.finish[1]));
+    assert.ok(!segment(plan,i,'Ambient'), 'Freezer staff never switch to Ambient picking');
+  }
+  const baseline=best({...config,roster:roster.map((w,i)=>i<5?{...w,next:'standby'}:w)});
+  assert.ok(plan.finish[1] < baseline.finish[1]);
+  assert.ok(plan.completion < baseline.completion);
+  checkInvariants(config,plan);
+});
+
+test('released staff can assemble a legal Ambient loading crew without permanent Ambient loaders',()=>{
+  const config=cfg([worker(3,[5]),worker(6,[5]),worker(2,[5])],[0,0,15,5,0,30,20,0]);
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.equal(segment(plan,0,'Ambient loading').start,1340);
+  assert.equal(segment(plan,2,'Ambient loading').start,1350);
+  assert.equal(segment(plan,1,'Ambient loading').start,1340);
+  checkInvariants(config,plan);
+});
+
+test('untrained staff are not transferred and intentional standby is preserved',()=>{
+  const config=cfg([worker(3,[]),worker(6,[1,5],{next:'standby'}),worker(1,[5]),worker(1,[5])],
+    [0,180,0,20,0,10,20,0]);
+  const plan=best(config);
+  for (const i of [0,1]) {
+    assert.ok(segment(plan,i,'Standby'));
+    assert.ok(!segment(plan,i,'Ambient'));
+    assert.ok(!segment(plan,i,'Ambient loading'));
+  }
+  checkInvariants(config,plan);
+});
+
+test('explicit next job takes priority over automatic helper assignment',()=>{
+  const config=cfg([worker(6,[0,1,4,5],{next:'Freezer',nextIndex:0}),worker(0,[4]),worker(1,[5]),worker(1,[5])],
+    [120,240,0,0,10,10,30,0]);
+  const plan=best(config);
+  assert.equal(segment(plan,0,'Freezer').start,plan.finish[6]);
+  assert.ok(segment(plan,0,'Freezer loading'));
+  assert.ok(!segment(plan,0,'Ambient'));
+  checkInvariants(config,plan);
+});
+
+test('automatic prep assignment can help Freezer but must stay there until both jobs finish',()=>{
+  const config=cfg([worker(6,[0,4,5]),worker(0,[4,5]),worker(1,[5])],
+    [120,60,0,0,20,20,30,0]);
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.equal(segment(plan,0,'Freezer').start,plan.finish[6]);
+  assert.ok(segment(plan,0,'Freezer loading'));
+  assert.ok(segment(plan,0,'Ambient loading').start>=plan.finish[4]);
+  checkInvariants(config,plan);
+});
+
+test('recalculation with completed prep job and remaining Ambient work releases workers immediately',()=>{
+  const config=cfg([worker(6,[1,5]),worker(3,[1,5]),worker(1,[5])],
+    [0,180,0,0,0,15,0,0],{now:1450});
+  const plan=best(config);
+  for(const i of [0,1]) assert.equal(segment(plan,i,'Ambient').start,1450);
+  checkInvariants(config,plan);
+});
+
+test('availability and breaks are respected after transfers',()=>{
+  const config=cfg([worker(6,[1,5],{until:1640}),worker(7,[1,5]),worker(1,[5])],
+    [0,950,0,0,0,20,20,30]);
+  const plan=best(config);
+  assert.ok(segment(plan,0,'Ambient'));
+  assert.ok(segment(plan,0,'Break'));
+  assert.ok(plan.segments[0].at(-1).end<=1640);
+  checkInvariants(config,plan);
+});
+
+test('confirmed skills are visibly checked and automatic is the default follow-on',()=>{
+  setPeople([{name:'Test Worker',raw:'Test Worker',role:'Manual',active:true,lock:'Veg',home:'Veg',next:'',start:'22:00',end:'06:00'}],
+    {'test worker':{skills:['Ambient','Ambient loading']}});
+  renderPeople();
+  const html=fields.rotaPeople.innerHTML;
+  assert.match(html, /data-skill="1" checked/);
+  assert.match(html, /data-skill="5" checked/);
+  assert.match(html, /value="" selected>Auto — help with suitable outstanding work/);
+  assert.match(html, /value="standby"[^>]*>Standby/);
+});
+
+test('Freezer loaders cannot leave when vans are finished but Freezer picking continues',()=>{
+  const config=cfg([worker(0,[4,5]),worker(4,[5]),worker(4,[5]),worker(1,[5]),worker(1,[5])],
+    [150,10,0,0,10,10,0,0],{afterPicking:false});
+  const plan=best(config);
+  assert.ok(plan.finish[4]<plan.finish[0]);
+  for (const i of [0,1,2]) {
+    const move=segment(plan,i,'Ambient loading');
+    if(move) assert.ok(move.start>=plan.finish[0]);
+  }
+  checkInvariants(config,plan);
+});
+
+test('manual Veg follow-on to Ambient loading is respected even when Ambient picking remains',()=>{
+  const config=cfg([worker(3,[1,5],{next:'Ambient loading',nextIndex:5}),worker(1,[5])],
+    [0,90,0,10,0,20,0,0]);
+  const plan=best(config);
+  assert.ok(!segment(plan,0,'Ambient'));
+  assert.equal(segment(plan,0,'Ambient loading').start,plan.finish[1]);
+  checkInvariants(config,plan);
+});
