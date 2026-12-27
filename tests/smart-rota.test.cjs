@@ -183,3 +183,52 @@ test('manual Veg follow-on to Ambient loading is respected even when Ambient pic
   assert.equal(segment(plan,0,'Ambient loading').start,plan.finish[1]);
   checkInvariants(config,plan);
 });
+
+test('auto-allocated early starter helps Veg from 19:00 without delaying BTO at 22:00',()=>{
+  const auto=(skills, options={})=>worker(-1,skills,options);
+  const vegRates=[60,60,60,228.7,30,30,60,60];
+  const roster=[
+    auto([1,2,3,5,6,7],{from:1140,rates:vegRates}), // Alan: early and multi-skilled
+    auto([1,3],{from:1140,until:1620,rates:vegRates}), // Michael
+    auto([7]), // another trained prep worker
+    worker(1,[5]),worker(1,[5]),worker(2,[5])
+  ];
+  const config=cfg(roster,[0,900,60,2000,0,20,100,90],{vegRate:228.7});
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.equal(plan.homes[0],4);
+  assert.equal(segment(plan,0,'Veg').start,1140);
+  assert.equal(segment(plan,0,'Veg').end,1320);
+  assert.equal(segment(plan,0,'BTO').start,1320);
+  assert.equal(segment(plan,0,'BTO').end,1420);
+  assert.equal(segment(plan,2,'Bude Link').start,1320);
+  assert.ok(plan.finish[3]<1543); // earlier than the reported 01:43 estimate
+  checkInvariants(config,plan);
+});
+
+test('manual BTO and Bude reservations permit trained early Veg help, but no untrained work',()=>{
+  const roster=[worker(6,[3],{from:1140}),worker(7,[3],{from:1140}),worker(3,[],{from:1140})];
+  const config=cfg(roster,[0,0,0,900,0,0,100,90]);
+  const plan=best(config);
+  for(const [i,job,duration] of [[0,'BTO',100],[1,'Bude Link',90]]) {
+    assert.equal(segment(plan,i,'Veg').start,1140);
+    assert.equal(segment(plan,i,'Veg').end,1320);
+    assert.equal(segment(plan,i,job).start,1320);
+    assert.equal(segment(plan,i,job).end,1320+duration);
+  }
+  checkInvariants(config,plan);
+  const untrained=cfg([worker(6,[],{from:1140}),worker(3,[],{from:1140})],[0,0,0,200,0,0,100,0]);
+  const untrainedPlan=best(untrained);
+  assert.ok(!segment(untrainedPlan,0,'Veg'));
+  assert.equal(segment(untrainedPlan,0,'BTO').start,1320);
+  checkInvariants(untrained,untrainedPlan);
+});
+
+test('early Veg can finish before prep, including when recalculating a shift',()=>{
+  const config=cfg([worker(6,[3],{from:1140}),worker(3,[],{from:1140})],[0,0,0,30,0,0,100,0],{now:1260});
+  const plan=best(config);
+  assert.equal(segment(plan,0,'Veg').start,1260);
+  assert.equal(plan.finish[3],1275);
+  assert.equal(segment(plan,0,'BTO').start,1320);
+  checkInvariants(config,plan);
+});
