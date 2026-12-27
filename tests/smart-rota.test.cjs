@@ -51,7 +51,9 @@ function checkInvariants(config, plan) {
   for (let t=config.now??config.prepStart;t<config.target;t++) {
     for (const j of [4,5]) {
       const n=plan.segments.filter(ss=>ss.some(s=>s.job===labels[j]&&s.start<=t&&t<s.end)).length;
-      if(n) assert.ok(n>=config.min[j-4]&&n<=config.max[j-4], 'legal loading crew');
+      const otherDone=plan.finish.every((f,k)=>k===5||config.remaining[k]===0||f<=t);
+      const limit=j===5&&otherDone?config.roster.length:config.max[j-4];
+      if(n) assert.ok(n>=config.min[j-4]&&n<=limit, 'legal loading crew');
     }
   }
   for (const [i, segments] of plan.segments.entries()) {
@@ -62,7 +64,7 @@ function checkInvariants(config, plan) {
       if(j>=0) {
         assert.ok(config.roster[i].skill[j], 'must have confirmed skill');
         assert.ok(s.end<=config.brk || s.start>=config.brkEnd);
-        if(j===5) assert.ok(s.start>=plan.finish[1], 'Ambient picking must finish first');
+        if(j===5&&config.remaining[1]>0) assert.ok(s.start>=plan.finish[1], 'Ambient picking must finish first');
       }
     }
   }
@@ -382,5 +384,54 @@ test('when only the printer is trained for Veg the planner can return them to av
   assert.equal(segment(plan,0,'Route printing').start,1320);
   assert.ok(plan.segments[0].some(s=>s.job==='Veg'&&s.start>=1335));
   assert.equal(plan.vegReturns,1);
+  checkInvariants(config,plan);
+});
+
+test('Ambient loading throughput grows to seven and stays identical with eight or twelve workers',()=>{
+  const forecast=n=>{
+    const config=cfg(Array.from({length:n},()=>worker(5,[])),[0,0,0,0,0,70,0,0],
+      {now:1400,min:[1,4],max:[8,7]});
+    const plan=best(config);
+    assert.ok(Number.isFinite(plan.completion));
+    for(const [i,w] of config.roster.entries()) {
+      assert.equal(segment(plan,i,'Ambient loading').start,1400);
+      assert.equal(segment(plan,i,'Ambient loading').end,plan.finish[5]);
+    }
+    checkInvariants(config,plan);
+    return plan.finish[5];
+  };
+  const four=forecast(4),seven=forecast(7),eight=forecast(8),twelve=forecast(12);
+  assert.ok(seven<four);
+  assert.equal(seven,1420);
+  assert.equal(eight,seven);
+  assert.equal(twelve,seven);
+});
+
+test('final Ambient crew expands beyond its interim limit when all other work is finished',()=>{
+  const roster=[
+    ...Array.from({length:8},()=>worker(5,[])),
+    worker(0,[4,5]),worker(0,[4,5]),worker(3,[5]),worker(6,[5])
+  ];
+  const config=cfg(roster,[30,0,0,60,30,100,40,0],{min:[2,4],max:[8,7]});
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  const release=Math.max(...plan.finish.filter((_,j)=>j!==5));
+  assert.ok(plan.finish[5]>release);
+  for(let i=0;i<roster.length;i++) {
+    assert.ok(plan.segments[i].some(s=>s.job==='Ambient loading'&&s.start<=release&&s.end>release));
+  }
+  checkInvariants(config,plan);
+});
+
+test('all-staff Ambient loading still excludes untrained workers and explicit standby',()=>{
+  const roster=[
+    ...Array.from({length:8},()=>worker(5,[])),
+    worker(3,[]),worker(6,[5],{next:'standby'})
+  ];
+  const config=cfg(roster,[0,0,0,20,0,60,15,0],{min:[1,4],max:[8,7]});
+  const plan=best(config);
+  assert.ok(!segment(plan,8,'Ambient loading'));
+  assert.ok(!segment(plan,9,'Ambient loading'));
+  assert.ok(Number.isFinite(plan.completion));
   checkInvariants(config,plan);
 });
