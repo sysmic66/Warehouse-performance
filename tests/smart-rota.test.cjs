@@ -232,3 +232,57 @@ test('early Veg can finish before prep, including when recalculating a shift',()
   assert.equal(segment(plan,0,'BTO').start,1320);
   checkInvariants(config,plan);
 });
+
+test('highest-ranked available supervisor prints at 22:00 and completes 30 minutes before loading',()=>{
+  const roster=[
+    worker(1,[5],{name:'Michael Sleep'}),
+    worker(1,[5],{name:'Roan Dallas'}),
+    worker(1,[5],{name:'Alan Walker'}),
+    worker(1,[5],{name:'Symon Curran'}),
+    worker(0,[4,5]),worker(0,[4,5])
+  ];
+  const config=cfg(roster,[180,600,0,0,30,30,0,0],{supervision:{officeRequired:true}});
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  const print=segment(plan,3,'Route printing'),office=segment(plan,3,'Computer work');
+  assert.equal(print.start,1320);assert.equal(print.end,1335);
+  assert.equal(office.end-office.start,30);
+  assert.ok(office.end<=plan.firstLoad);
+  assert.ok(plan.finish[0]>=1335);
+  for(const i of [0,1,2])assert.ok(!segment(plan,i,'Route printing')&&!segment(plan,i,'Computer work'));
+  checkInvariants(config,plan);
+});
+
+test('falls back down the supervisor ranking when the highest ranked is not available at 22:00',()=>{
+  const roster=[worker(1,[5],{name:'Symon Curran',from:1350}),worker(1,[5],{name:'Alan Walker'}),worker(1,[5],{name:'Roan Dallas'}),worker(0,[4]),worker(0,[4])];
+  const config=cfg(roster,[180,300,0,0,10,10,0,0],{supervision:{officeRequired:true}});
+  const plan=best(config);
+  assert.equal(segment(plan,1,'Route printing').start,1320);
+  assert.ok(!segment(plan,0,'Route printing'));
+  assert.equal(segment(plan,0,'Computer work').end-segment(plan,0,'Computer work').start,30);
+  assert.ok(plan.firstLoad>=segment(plan,0,'Computer work').end);
+  checkInvariants(config,plan);
+});
+
+test('computer work gates a planned loading start even if picking completed early',()=>{
+  const roster=[worker(1,[5],{name:'Alan Walker'}),worker(1,[5]),worker(0,[4]),worker(0,[4])];
+  const config=cfg(roster,[0,0,0,0,10,10,0,0],{supervision:{officeRequired:true},afterPicking:false,loading:1340});
+  const plan=best(config);
+  assert.equal(segment(plan,0,'Route printing').end,1335);
+  assert.equal(segment(plan,0,'Computer work').start,1335);
+  assert.equal(plan.firstLoad,1365);
+  checkInvariants(config,plan);
+});
+
+test('ongoing shift does not repeat completed computer duties',()=>{
+  const config=cfg([worker(1,[5],{name:'Alan Walker'}),worker(1,[5])],[0,100,0,0,0,10,0,0],{now:1500,supervision:{officeRequired:false}});
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.equal(plan.duties.length,0);
+  checkInvariants(config,plan);
+});
+
+test('missing supervisor is reported rather than silently omitting route printing',()=>{
+  const config=cfg([worker(1,[5]),worker(1,[5])],[0,100,0,0,0,10,0,0],{supervision:{officeRequired:true}});
+  assert.throws(()=>simulate(config,0),/No ranked supervisor available/);
+});
