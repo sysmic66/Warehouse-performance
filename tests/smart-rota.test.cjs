@@ -333,3 +333,54 @@ test('mandatory computer duties interrupt a Veg supervisor but do not count as a
   assert.ok(Number.isFinite(plan.completion));
   checkInvariants(config,plan);
 });
+
+test('early Veg supervisor prints then starts BTO, while the remaining Veg team stays put',()=>{
+  const roster=[
+    worker(-1,[3,6,1,5],{name:'Alan Walker',from:1140}),
+    worker(-1,[3,6,7,1,5],{from:1140}),
+    worker(-1,[7]),worker(1,[5]),worker(1,[5])
+  ];
+  const config=cfg(roster,[0,800,0,750,0,20,100,90],{supervision:{officeRequired:true}});
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.equal(segment(plan,0,'Veg').start,1140);
+  assert.equal(segment(plan,0,'Veg').end,1320);
+  assert.equal(segment(plan,0,'Route printing').end,1335);
+  assert.equal(segment(plan,0,'BTO').start,1335);
+  assert.ok(!plan.segments[0].some(s=>s.job==='Veg'&&s.start>=1335));
+  assert.equal(plan.segments[1].filter(s=>s.job==='Veg').at(-1).end,plan.finish[3]);
+  assert.equal(plan.vegReturns,0);
+  assert.equal(plan.vegInterruptions,0);
+  checkInvariants(config,plan);
+});
+
+test('printer without prep skills can help Veg beforehand then move to Ambient picking',()=>{
+  const roster=[
+    worker(-1,[3,1,5],{name:'Alan Walker',from:1140}),
+    worker(3,[1,5],{from:1140}),
+    worker(1,[5])
+  ];
+  const config=cfg(roster,[0,600,0,700,0,15,0,0],{supervision:{officeRequired:true}});
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.equal(segment(plan,0,'Veg').start,1140);
+  assert.equal(segment(plan,0,'Veg').end,1320);
+  assert.equal(segment(plan,0,'Ambient').start,1335);
+  assert.ok(!plan.segments[0].some(s=>s.job==='Veg'&&s.start>=1335));
+  assert.ok(!segment(plan,0,'BTO'));
+  assert.equal(plan.vegReturns,0);
+  checkInvariants(config,plan);
+});
+
+test('when only the printer is trained for Veg the planner can return them to avoid unfinished work',()=>{
+  const config=cfg([
+    worker(-1,[3,7],{name:'Alan Walker',from:1140}),
+    worker(1,[5]),worker(1,[5])
+  ],[0,120,0,250,0,10,0,90],{supervision:{officeRequired:true}});
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.equal(segment(plan,0,'Route printing').start,1320);
+  assert.ok(plan.segments[0].some(s=>s.job==='Veg'&&s.start>=1335));
+  assert.equal(plan.vegReturns,1);
+  checkInvariants(config,plan);
+});
