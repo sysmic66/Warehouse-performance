@@ -6738,15 +6738,29 @@ const rotaPlanner = (() => {
         const canTransfer=left[5]>1e-6&&roster.some((p,i)=>canWork(i,5)&&transferHomes.some(h=>
             homes[i]===h||(homes[i]<0&&homeOptions[i].includes(h))));
         const ambientReserve=canTransfer?[min[1],Math.max(0,min[1]-1),Math.floor(min[1]/2),0][seed%4]:min[1];
+        const plannedPickStart=Math.max(start,printEnd,now??start);
+        const pickStartTime=plannedPickStart>=brk&&plannedPickStart<brkEnd?brkEnd:plannedPickStart;
+        const startingPreference=now===null||now<=start;
+        const canStartPicking=(i,j)=>j>=0&&j<3&&left[j]>1e-6&&canWork(i,j)&&
+            roster[i].from<=pickStartTime&&roster[i].until>pickStartTime&&
+            (roster[i].lockIndex<0||roster[i].lockIndex===j)&&
+            !duties.some(d=>d.i===i&&d.start<=pickStartTime&&pickStartTime<d.end);
+        // Try reservations which protect the simultaneous picking start before
+        // reserving prep/load crews, as well as specialist-first alternatives.
+        const protectPickingStart=startingPreference&&Math.floor(seed/4)%2===0;
         const needed=jobs.map((_,j)=>({j,n:left[j]>1e-6?(j===5?ambientReserve:j===4?min[0]:1):0})).filter(x=>x.n>0);
         needed.sort((a,b)=>{
             const eligible=x=>roster.filter((p,i)=>canWork(i,x.j)&&(homes[i]<0||homes[i]===jobStore[x.j])).length/x.n;
-            return Number(b.j>=6)-Number(a.j>=6)||eligible(a)/bias[a.j]-eligible(b)/bias[b.j] || b.n-a.n;
+            const priority=x=>protectPickingStart&&x.j<3?2:x.j>=6?1:0;
+            return priority(b)-priority(a)||eligible(a)/bias[a.j]-eligible(b)/bias[b.j] || b.n-a.n;
         });
         for(const {j,n} of needed){
             const h=jobStore[j];
-            let covered=roster.filter((p,i)=>homes[i]===h&&canWork(i,j)).length;
-            const candidates=roster.map((_,i)=>i).filter(i=>homes[i]<0&&homeOptions[i].includes(h)&&canWork(i,j)).sort((a,b)=>{
+            const eligibleCandidates=roster.map((_,i)=>i).filter(i=>homes[i]<0&&homeOptions[i].includes(h)&&canWork(i,j));
+            const coverAtStart=protectPickingStart&&j<3&&(
+                eligibleCandidates.some(i=>canStartPicking(i,j))||roster.some((_,i)=>homes[i]===h&&canStartPicking(i,j)));
+            let covered=roster.filter((p,i)=>homes[i]===h&&canWork(i,j)&&(!coverAtStart||canStartPicking(i,j))).length;
+            const candidates=eligibleCandidates.filter(i=>!coverAtStart||canStartPicking(i,j)).sort((a,b)=>{
                 // Keep early Veg-trained staff available for their Veg crew if
                 // somebody else can cover the reservation. Retain a quarter of
                 // the search as unbiased fallback for difficult staffing mixes.
@@ -6760,7 +6774,7 @@ const rotaPlanner = (() => {
                     const readyTime=preferNoVegReturn&&earlyPrinter(i)?Math.max(prepTime,printEnd):prepTime;
                     return roster[i].from<=readyTime&&roster[i].until>readyTime&&!duties.some(d=>d.i===i&&d.start<=readyTime&&readyTime<d.end)?30:0;
                 };
-                const priority=i=>4/homeOptions[i].length + jobs.filter((_,k)=>jobStore[k]===h&&left[k]>0&&canWork(i,k)).length*.8 + personBias[i][j]*3+vegPreference(i)+prepReady(i);
+                const priority=i=>4/homeOptions[i].length + jobs.filter((_,k)=>jobStore[k]===h&&left[k]>0&&canWork(i,k)).length*.8 + personBias[i][j]*3+vegPreference(i)+prepReady(i)+(startingPreference&&canStartPicking(i,j)?30:0);
                 return priority(b)-priority(a);
             });
             for(const i of candidates){if(covered>=n)break;homes[i]=h;covered++;}
@@ -6773,8 +6787,7 @@ const rotaPlanner = (() => {
         const capacity=stores.map((_,h)=>homes.filter(x=>x===h).length);
         // The usual starting pattern is a preference, not a forced minimum.
         // Try some candidates that favour one Chiller picker and Freezer one ahead of Ambient.
-        const startingPreference=now===null||now<=start;
-        const picksAtStart=(i,h)=>h>=0&&h<3&&left[h]>1e-6&&canWork(i,h)&&roster[i].from<=start&&roster[i].until>start&&(roster[i].lockIndex<0||roster[i].lockIndex===h);
+        const picksAtStart=canStartPicking;
         const pickingCapacity=pickJobs.map((_,h)=>homes.filter((home,i)=>home===h&&picksAtStart(i,h)).length);
         const flexible=roster.map((_,i)=>i).filter(i=>homes[i]<0&&homeOptions[i].length).sort((a,b)=>homeOptions[a].length-homeOptions[b].length||personBias[b][0]-personBias[a][0]);
         for(const i of flexible){
@@ -6798,6 +6811,7 @@ const rotaPlanner = (() => {
             homes[i]=h;capacity[h]++;if(picksAtStart(i,h))pickingCapacity[h]++;
         }
         let frozenDone=0,ambientDone=0,initialPicking=null,earlyVegIdle=0;
+        const firstPicking=pickJobs.map(()=>Infinity);
         const pickedVeg=new Set(),vegInterrupted=new Set(),leftVegForPrinting=new Set(),vegReturns=new Set();
         const initialQueue=total[5]-total[4];
         // Ambient can start only once all Ambient picking is done AND a Freezer van is ready.
@@ -6917,7 +6931,7 @@ const rotaPlanner = (() => {
                 else if(assigned[i]>=0&&pickedVeg.has(i)&&!leftVegForPrinting.has(i))vegInterrupted.add(i);
                 else if(t<prepStart&&assigned[i]<0&&earlyVeg(i))earlyVegIdle++;
             }
-            if(startingPreference&&initialPicking===null&&t>=start&&!paused)initialPicking=pickJobs.map((_,j)=>assigned.filter(x=>x===j).length);
+            if(startingPreference&&initialPicking===null&&t>=pickStartTime&&!paused)initialPicking=pickJobs.map((_,j)=>assigned.filter(x=>x===j).length);
             if(trace){
                 assigned.forEach((j,i)=>{
                     const tag=duty[i]?duty[i].job:!active[i]?(paused&&t>=roster[i].from&&t<roster[i].until?"Break":""):(j>=0?jobs[j]:"Standby");
@@ -6930,6 +6944,7 @@ const rotaPlanner = (() => {
             last=assigned.slice();
             const cap=jobs.map(()=>0),counts=jobs.map(()=>0);
             assigned.forEach((j,i)=>{if(j>=0&&active[i]&&eligible[j]){cap[j]+=rate(i,j);counts[j]++;}});
+            for(let j=0;j<3;j++)if(counts[j]>0)firstPicking[j]=Math.min(firstPicking[j],t);
             for(let j=0;j<jobs.length;j++)if(!isLoading(j))left[j]=Math.max(0,left[j]-cap[j]);
             // Ambient never processes a van before it is fully through Freezer.
             const queue=Math.max(0,initialQueue+Math.floor(frozenDone+1e-7)-ambientDone);
@@ -6951,19 +6966,21 @@ const rotaPlanner = (() => {
         // Among plans that finish on time, keep the Veg team together before
         // optimising the final finish time. An on-time plan beats a late one;
         // if all candidates are late, finish speed remains the priority.
-        const score=done?(completion<=target?completion+1000*(vegInterrupted.size+vegReturns.size)+preferencePenalty+moves*.002+earlyVegIdle*.01:
-            20000+completion+preferencePenalty+(vegInterrupted.size+vegReturns.size)*.1+moves*.002):100000+incomplete*1000+moves*.002;
-        return {left,finish,completion,segments,moves,homes,initialPicking,firstLoad,duties,vegInterruptions:vegInterrupted.size,vegReturns:vegReturns.size,score,seed};
+        const latePicking=startingPreference?firstPicking.filter((f,j)=>total[j]>1e-6&&f>pickStartTime).length:0;
+        const pickingDelay=startingPreference?firstPicking.reduce((n,f,j)=>n+(total[j]>1e-6?Math.max(0,Math.min(f,end)-pickStartTime):0),0):0;
+        const score=done?(completion<=target?completion+1500*latePicking+pickingDelay*.1+1000*(vegInterrupted.size+vegReturns.size)+preferencePenalty+moves*.002+earlyVegIdle*.01:
+            20000+completion+pickingDelay*.1+preferencePenalty+(vegInterrupted.size+vegReturns.size)*.1+moves*.002):100000+incomplete*1000+moves*.002;
+        return {left,finish,completion,segments,moves,homes,initialPicking,firstPicking,firstLoad,duties,vegInterruptions:vegInterrupted.size,vegReturns:vegReturns.size,score,seed};
     }
     function display(cfg,plan){
         const done=Number.isFinite(plan.completion);
         const summary=done?(plan.completion<=cfg.target ? (cfg.target-plan.completion)+" minutes before target" : (plan.completion-cfg.target)+" minutes after target"):"Not all work can finish within the entered staff availability.";
-        const cards=jobs.map((j,i)=>'<div class="stat" style="background:'+colours[i]+'"><div>'+esc(j)+'</div><strong>'+(cfg.remaining[i]>0?fmt(plan.finish[i]):"Not required")+'</strong><div class="small">'+Math.round(cfg.remaining[i]).toLocaleString("en-GB")+' '+jobUnit(i)+(plan.left[i]>.0001?' · '+Math.ceil(plan.left[i])+' remaining':'')+'</div></div>').join("");
+        const cards=jobs.map((j,i)=>'<div class="stat" style="background:'+colours[i]+'"><div>'+esc(j)+'</div><strong>'+(cfg.remaining[i]>0?fmt(plan.finish[i]):"Not required")+'</strong><div class="small">'+Math.round(cfg.remaining[i]).toLocaleString("en-GB")+' '+jobUnit(i)+(plan.left[i]>.0001?' · '+Math.ceil(plan.left[i])+' remaining':'')+'</div>'+(i<3&&cfg.remaining[i]>0?'<div class="small">Starts: '+fmt(plan.firstPicking[i])+'</div>':'')+'</div>').join("");
         const rows=cfg.roster.map((p,i)=>'<div class="stat"><strong>'+esc(p.name||p.raw)+'</strong><div class="small">'+esc(p.name&&p.name!==p.raw?p.raw:"")+' · '+esc(plan.homes[i]>=0?(plan.homes[i]>=4?"Reserved job: ":"Starting store: ")+stores[plan.homes[i]]:"Unallocated")+' · '+fmt(p.from)+'–'+fmt(p.until)+'</div>'+ (plan.segments[i].length?plan.segments[i].map(s=>'<div class="rota-move"><span>'+fmt(s.start)+'–'+fmt(s.end)+'</span><span style="background:'+(colours[jobs.indexOf(s.job)]||"#eee")+'">'+esc(s.job)+'</span></div>').join(""):'<p class="small">No work allocated in this planning period.</p>')+'</div>').join("");
         const timeline=jobs.map((j,i)=>({j,t:plan.finish[i],active:cfg.remaining[i]>0})).concat((plan.duties||[]).map(d=>({j:d.job,t:d.end,active:true}))).filter(e=>e.active&&Number.isFinite(e.t)).sort((a,b)=>a.t-b.t).map(e=>'<div class="rota-move"><span>'+fmt(e.t)+'</span><span>'+esc(e.j)+' complete</span></div>').join("");
         const fallback=cfg.roster.filter(p=>pickJobs.some((j,i)=>p.skill[i]&&!cfg.personal.some(x=>normal(x.name)===normal(p.name)&&x.building===j&&x.rate>0))).map(p=>p.name||p.raw);
         const resultHtml='<div class="stat" style="background:'+(done?"#e8f5e9":"#ffebee")+'"><div>Projected shift finish</div><strong style="font-size:1.6em">'+(done?fmt(plan.completion):"Incomplete plan")+'</strong><div>'+esc(summary)+'</div><div class="small">'+esc(cfg.date)+' · '+cfg.roster.length+' available staff · '+cfg.routes+' total routes</div></div>'+
-            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Staff remain in their allocated operational store, including after breaks, except for the permitted transfers below. Ambient loading waits for all Ambient picking to finish and the first Freezer van to be ready. Trained Freezer staff may join Ambient loading after both Freezer picking and loading are complete. Chiller and Veg staff may join Ambient picking or loading when their own picking is complete. BTO and Bude Link use manual durations, one person each. The planner prefers keeping Veg pickers together until Veg is complete and allocating BTO/Bude Link to other trained staff wherever feasible. Trained prep staff may help Veg beforehand when a transfer is unavoidable. A supervisor who leaves Veg for route printing is preferably allocated elsewhere after printing, including BTO or Bude Link, rather than returning to Veg. Afterwards they automatically join suitable trained work unless a follow-on job or standby is selected. Automatic transfers respect confirmed skills and store restrictions. Route printing and pre-loading computer work are assigned by supervisor rank (Symon, Alan, Roan, Michael), with their time removed from other jobs. No transfer time is included. Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. All available trained staff can join Ambient loading once every other job is complete. Ambient loading remains one crew, and forecast speed is capped at seven loaders regardless of the final crew size. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned Freezer loading assumes the required Freezer stock is ready when loading starts. ':'')+'</p>'+
+            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Freezer, Ambient and Chiller picking share the main picking start (normally 22:15). The planner prioritises trained pickers ready in all three stores. Staff remain in their allocated operational store, including after breaks, except for the permitted transfers below. Ambient loading waits for all Ambient picking to finish and the first Freezer van to be ready. Trained Freezer staff may join Ambient loading after both Freezer picking and loading are complete. Chiller and Veg staff may join Ambient picking or loading when their own picking is complete. BTO and Bude Link use manual durations, one person each. The planner prefers keeping Veg pickers together until Veg is complete and allocating BTO/Bude Link to other trained staff wherever feasible. Trained prep staff may help Veg beforehand when a transfer is unavoidable. A supervisor who leaves Veg for route printing is preferably allocated elsewhere after printing, including BTO or Bude Link, rather than returning to Veg. Afterwards they automatically join suitable trained work unless a follow-on job or standby is selected. Automatic transfers respect confirmed skills and store restrictions. Route printing and pre-loading computer work are assigned by supervisor rank (Symon, Alan, Roan, Michael), with their time removed from other jobs. No transfer time is included. Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. All available trained staff can join Ambient loading once every other job is complete. Ambient loading remains one crew, and forecast speed is capped at seven loaders regardless of the final crew size. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned Freezer loading assumes the required Freezer stock is ready when loading starts. ':'')+'</p>'+
             '<div class="rota-grid">'+cards+'</div><h3>Completion timeline</h3>'+ (timeline||'<p class="small">No jobs completed.</p>')+
             '<h3>Staff allocation and movements</h3><div class="rota-grid">'+rows+'</div>';
         $("rotaResult").innerHTML=resultHtml;
