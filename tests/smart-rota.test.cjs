@@ -286,3 +286,50 @@ test('missing supervisor is reported rather than silently omitting route printin
   const config=cfg([worker(1,[5]),worker(1,[5])],[0,100,0,0,0,10,0,0],{supervision:{officeRequired:true}});
   assert.throws(()=>simulate(config,0),/No ranked supervisor available/);
 });
+
+test('early Veg workers stay together when the 22:00 arrivals can cover BTO and Bude Link',()=>{
+  const roster=[
+    worker(-1,[3,6,7,1,5],{from:1140}),
+    worker(-1,[3,6,7,1,5],{from:1140}),
+    worker(-1,[3,6,7,1,5]),
+    worker(-1,[3,6,7,1,5]),
+    worker(1,[5]),worker(1,[5])
+  ];
+  const config=cfg(roster,[0,500,0,600,0,20,100,90]);
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.equal(plan.vegInterruptions,0);
+  for(const i of [0,1]){
+    assert.equal(plan.homes[i],3);
+    assert.equal(segment(plan,i,'Veg').start,1140);
+    assert.equal(segment(plan,i,'Veg').end,plan.finish[3]);
+  }
+  for(const job of ['BTO','Bude Link']){
+    const workerIndex=[2,3].find(i=>segment(plan,i,job));
+    assert.ok(workerIndex!==undefined);
+    assert.equal(segment(plan,workerIndex,job).start,1320);
+  }
+  checkInvariants(config,plan);
+});
+
+test('a mandatory prep reservation can still pull a Veg-trained worker away when no one else is available at 22:00',()=>{
+  const roster=[worker(-1,[3,6],{from:1140}),worker(-1,[3],{from:1140}),worker(6,[],{from:1410,homeIndex:-1,lockIndex:-1})];
+  const config=cfg(roster,[0,0,0,900,0,0,100,0]);
+  const plan=best(config);
+  assert.equal(segment(plan,0,'Veg').start,1140);
+  assert.equal(segment(plan,0,'BTO').start,1320);
+  assert.ok(Number.isFinite(plan.completion));
+  checkInvariants(config,plan);
+});
+
+test('mandatory computer duties interrupt a Veg supervisor but do not count as a Veg transfer',()=>{
+  const roster=[worker(3,[1,5],{name:'Alan Walker',from:1140}),worker(3,[1,5],{from:1140}),worker(0,[4,5]),worker(0,[4,5]),worker(1,[5])];
+  const config=cfg(roster,[180,120,0,850,10,10,0,0],{supervision:{officeRequired:true}});
+  const plan=best(config);
+  assert.equal(segment(plan,0,'Route printing').start,1320);
+  assert.ok(segment(plan,0,'Computer work'));
+  assert.ok(plan.segments[0].filter(s=>s.job==='Veg').length>=2);
+  assert.equal(plan.vegInterruptions,0);
+  assert.ok(Number.isFinite(plan.completion));
+  checkInvariants(config,plan);
+});
