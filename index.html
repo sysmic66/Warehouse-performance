@@ -6686,19 +6686,32 @@ const rotaPlanner = (() => {
             return sum+left[j]/Math.max(mean,.00001)*bias[j];
         },0));
         const capacity=stores.map((_,h)=>homes.filter(x=>x===h).length);
+        // The usual starting pattern is a preference, not a forced minimum.
+        // Try some candidates that favour one Chiller picker and Freezer one ahead of Ambient.
+        const startingPreference=now===null||now<=start;
+        const picksAtStart=(i,h)=>h>=0&&h<3&&left[h]>1e-6&&canWork(i,h)&&roster[i].from<=start&&roster[i].until>start&&(roster[i].lockIndex<0||roster[i].lockIndex===h);
+        const pickingCapacity=pickJobs.map((_,h)=>homes.filter((home,i)=>home===h&&picksAtStart(i,h)).length);
         const flexible=roster.map((_,i)=>i).filter(i=>homes[i]<0&&homeOptions[i].length).sort((a,b)=>homeOptions[a].length-homeOptions[b].length||personBias[b][0]-personBias[a][0]);
         for(const i of flexible){
             const score=h=>{
                 const relevant=jobs.map((_,j)=>j).filter(j=>jobStore[j]===h&&left[j]>0&&canWork(i,j));
                 const efficiency=Math.max(...relevant.map(j=>roster[i].rates[j]/Math.max(j<3?cfg.avg[j]:j===3?cfg.vegRate:cfg.loaderRates[j-4],.00001)*personBias[i][j]));
-                return demand[h]/(capacity[h]+1)*efficiency;
+                let preference=1;
+                if(startingPreference&&seed%8>=4&&picksAtStart(i,h)){
+                    if(h===2&&pickingCapacity[2]>=1)preference=.2;
+                    if(h===0&&pickingCapacity[0]<=pickingCapacity[1])preference=2.5;
+                    if(h===1&&pickingCapacity[0]>pickingCapacity[1]+1)preference=2;
+                }
+                return demand[h]/(capacity[h]+1)*efficiency*preference;
             };
             const h=homeOptions[i].slice().sort((a,b)=>score(b)-score(a))[0];
-            homes[i]=h;capacity[h]++;
+            homes[i]=h;capacity[h]++;if(picksAtStart(i,h))pickingCapacity[h]++;
         }
-        let frozenDone=0,ambientDone=0;
+        let frozenDone=0,ambientDone=0,initialPicking=null;
         const initialQueue=total[5]-total[4];
-        const ready=()=>[t>=start,t>=start,t>=start,true, t>=loading||afterPicking, t>=loading||afterPicking].map((v,j)=>v&&left[j]>1e-6&&(j!==4||!afterPicking||left[0]<=1e-6)&&(j!==5||(!afterPicking||left[1]<=1e-6)&&initialQueue+Math.floor(frozenDone+1e-7)>1e-6));
+        // Ambient can start only once all Ambient picking is done AND a Freezer van is ready.
+        // The planned start setting affects Freezer only; waiting vans can queue at Ambient.
+        const ready=()=>[t>=start,t>=start,t>=start,true, t>=loading||afterPicking, true].map((v,j)=>v&&left[j]>1e-6&&(j!==4||!afterPicking||left[0]<=1e-6)&&(j!==5||left[1]<=1e-6&&initialQueue+Math.floor(frozenDone+1e-7)>1e-6));
         const freezerComplete=()=>left[0]<=1e-6&&left[4]<=1e-6;
         const chillerComplete=()=>left[2]<=1e-6;
         const vegComplete=()=>left[3]<=1e-6;
@@ -6748,6 +6761,7 @@ const rotaPlanner = (() => {
             const eligible=ready();
             const key=active.join()+"|"+eligible.join()+"|"+freezerComplete()+"|"+chillerComplete()+"|"+vegComplete();
             if(key!==lastKey){assigned=allocate(active,eligible);lastKey=key;}
+            if(startingPreference&&initialPicking===null&&t>=start&&!paused)initialPicking=pickJobs.map((_,j)=>assigned.filter(x=>x===j).length);
             if(trace){
                 assigned.forEach((j,i)=>{
                     const tag=!active[i]?(paused&&t>=roster[i].from&&t<roster[i].until?"Break":""):(j>=0?jobs[j]:"Standby");
@@ -6769,7 +6783,9 @@ const rotaPlanner = (() => {
         }
         const incomplete=left.reduce((n,v,j)=>n+(total[j]>0?v/total[j]:0),0);
         const done=incomplete<1e-7, completion=done?Math.max(...finish):Infinity;
-        return {left,finish,completion,segments,moves,homes,score:done?completion+moves*.002:100000+incomplete*1000+moves*.002,seed};
+        // Small tie-break preference: do not sacrifice meaningful finish-time improvements.
+        const preferencePenalty=initialPicking?Math.abs(initialPicking[2]-(total[2]>0?1:0))*2+(total[0]>0&&total[1]>0?Math.abs(initialPicking[0]-initialPicking[1]-1)*2:0):0;
+        return {left,finish,completion,segments,moves,homes,initialPicking,score:done?completion+preferencePenalty+moves*.002:100000+incomplete*1000+moves*.002,seed};
     }
     function display(cfg,plan){
         const done=Number.isFinite(plan.completion);
@@ -6779,7 +6795,7 @@ const rotaPlanner = (() => {
         const timeline=jobs.map((j,i)=>({j,t:plan.finish[i],active:cfg.remaining[i]>0})).filter(e=>e.active&&Number.isFinite(e.t)).sort((a,b)=>a.t-b.t).map(e=>'<div class="rota-move"><span>'+fmt(e.t)+'</span><span>'+esc(e.j)+' complete</span></div>').join("");
         const fallback=cfg.roster.filter(p=>pickJobs.some((j,i)=>p.skill[i]&&!cfg.personal.some(x=>normal(x.name)===normal(p.name)&&x.building===j&&x.rate>0))).map(p=>p.name||p.raw);
         const resultHtml='<div class="stat" style="background:'+(done?"#e8f5e9":"#ffebee")+'"><div>Projected shift finish</div><strong style="font-size:1.6em">'+(done?fmt(plan.completion):"Incomplete plan")+'</strong><div>'+esc(summary)+'</div><div class="small">'+esc(cfg.date)+' · '+cfg.roster.length+' available staff · '+cfg.routes+' total routes</div></div>'+
-            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Staff stay in their starting store including after breaks. Trained Freezer staff may join Ambient loading after both Freezer picking and loading are complete. Chiller and Veg staff may join Ambient loading when their own picking is complete. No transfer time is included. Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned loading assumes the required picked stock is ready when loading starts. ':'')+'</p>'+
+            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Staff stay in their starting store including after breaks. Ambient loading waits for all Ambient picking to finish and the first Freezer van to be ready. Trained Freezer staff may join Ambient loading after both Freezer picking and loading are complete. Chiller and Veg staff may join Ambient loading when their own picking is complete. No transfer time is included. Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned Freezer loading assumes the required Freezer stock is ready when loading starts. ':'')+'</p>'+
             '<div class="rota-grid">'+cards+'</div><h3>Completion timeline</h3>'+ (timeline||'<p class="small">No jobs completed.</p>')+
             '<h3>Staff allocation and movements</h3><div class="rota-grid">'+rows+'</div>';
         $("rotaResult").innerHTML=resultHtml;
@@ -6822,12 +6838,12 @@ const rotaPlanner = (() => {
             '<h3>2. Workload and shift</h3><button type="button" id="rotaCopy">Copy settings from Shift Forecast</button>'+
             '<div class="rota-grid">'+input("rotaDate","Shift date","date")+input("rotaStart","Main picking start","time","22:15")+input("rotaTarget","Target finish","time","06:00")+input("rotaLoading","Earliest planned loading start","time","23:45")+input("rotaBreak","Break starts","time","03:00")+input("rotaBreakEnd","Break ends","time","03:45")+
             input("rotaRoutes","Total routes","number","","min=1 max=1000")+input("rotaUnits","Average units per route (main picking stores)","number","","min=1 step=any")+input("rotaVeg","Expected veg weight (kg)","number","0","min=0 step=any")+
-            '<label>Loading start method<select id="rotaMode"><option value="afterPicking">When site picking finishes</option><option value="planned">Use planned loading start</option></select></label>'+
+            '<label>Freezer loading start method<select id="rotaMode"><option value="afterPicking">When Freezer picking finishes</option><option value="planned">Use planned Freezer loading start</option></select></label>'+
             input("rotaMinF","Min Freezer loaders","number","4","min=1 max=8")+input("rotaMaxF","Max Freezer loaders","number","8","min=1 max=8")+input("rotaMinA","Min Ambient loaders","number","4","min=1 max=8")+input("rotaMaxA","Max Ambient loaders","number","8","min=1 max=8")+'</div>'+
             '<label><input type="checkbox" id="rotaAutoUnits" checked> Estimate route units from history</label><div id="rotaUnitEstimate" class="stat small" role="status" aria-live="polite"></div>'+
             '<details><summary><strong>Recalculate an ongoing shift</strong></summary><p class="small">Enter the current time and actual remaining work. Blank fields retain original estimated workload; enter 0 for completed work. Ambient remaining includes vans still at Freezer. Update each staff member’s availability if someone leaves or joins. Select the current job or store for staff who have already started, or explicitly mark them unassigned if they have not.</p><div class="rota-grid">'+input("rotaNow","Plan from (optional)","time")+
             jobs.map((job,i)=>input("rotaRemaining"+i,job+" remaining "+(i<3?"units":i===3?"kg":"vans"),"number","","min=0 step="+(i>=4?"1":"any"))).join("")+'</div></details>'+
-            '<h3>3. Assign staff jobs</h3><p class="small">Choose what each person is doing first, or leave them on Auto allocate. Selecting a job confirms it for this plan only; tick any additional loading duties they can do. Freezer staff can help Ambient loading when all Freezer work is finished; Chiller and Veg staff can help once their own picking is finished. Open Staff details &amp; skills to edit times, name matches or other skills. Unticked staff are excluded. Saved skills stay on this device; plans are not written to Firestore.</p>'+
+            '<h3>3. Assign staff jobs</h3><p class="small">Choose what each person is doing first, or leave them on Auto allocate. The planner favours one Chiller picker and one more Freezer picker than Ambient, where practical. Selecting a job confirms it for this plan only; tick any additional loading duties they can do. Freezer staff can help Ambient loading when all Freezer work is finished; Chiller and Veg staff can help once their own picking is finished. Open Staff details &amp; skills to edit times, name matches or other skills. Unticked staff are excluded. Saved skills stay on this device; plans are not written to Firestore.</p>'+
             '<div class="rota-grid"><label>Add existing staff member<select id="rotaAddSelect"></select></label><button type="button" id="rotaAdd">Add to plan</button></div>'+
             '<div id="rotaAllocationSummary" class="stat small" aria-live="polite"></div><div id="rotaPeople" class="rota-grid"></div><button type="button" id="rotaRun" class="success">Calculate / recalculate rota</button><p id="rotaStatus" role="status" aria-live="polite" class="small"></p><h3>Recommended plan</h3><div id="rotaResult"></div><button type="button" id="rotaOpenForecast">View plan in Shift Forecast</button>';
         $("rotaDate").value=$("forecastDate").value||shiftDateString();
