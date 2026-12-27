@@ -6804,6 +6804,12 @@ const rotaPlanner = (() => {
         // The planned start setting affects Freezer only; waiting vans can queue at Ambient.
         const ready=()=>[t>=start&&t>=printEnd,t>=start&&t>=printEnd,t>=start&&t>=printEnd,true, t>=officeEnd&&(t>=loading||afterPicking), t>=officeEnd,t>=prepStart,t>=prepStart].map((v,j)=>v&&left[j]>1e-6&&(j!==4||!afterPicking||left[0]<=1e-6)&&(j!==5||left[1]<=1e-6&&initialQueue+Math.floor(frozenDone+1e-7)>1e-6));
         const freezerComplete=()=>left[0]<=1e-6&&left[4]<=1e-6;
+        // Ambient remains one loading crew. Once every other job is complete,
+        // every available trained worker may join, but throughput stops growing
+        // at seven effective loaders because extra people get in the way.
+        const allOtherWorkDone=()=>left.every((v,j)=>j===5||v<=1e-6);
+        const crewLimit=j=>j===5&&allOtherWorkDone()?roster.length:max[j-4];
+        const ambientEffectiveLimit=7;
         const chillerComplete=()=>left[2]<=1e-6;
         const vegComplete=()=>left[3]<=1e-6;
         // Keep the starting store for the trace; an automatically released prep
@@ -6854,7 +6860,7 @@ const rotaPlanner = (() => {
             const assign=(i,j)=>{out[i]=j;count[j]++;capacity[j]+=rate(i,j);};
             // Honour locks while their task is outstanding, except for
             // trained Veg help before a reserved prep job's start time.
-            for(let i=0;i<roster.length;i++){const j=activeLock(i);if(j>=0&&valid(i,j)&&(!isLoading(j)||count[j]<max[j-4])&&(j<6||count[j]<1))assign(i,j);}
+            for(let i=0;i<roster.length;i++){const j=activeLock(i);if(j>=0&&valid(i,j)&&(!isLoading(j)||count[j]<crewLimit(j))&&(j<6||count[j]<1))assign(i,j);}
             const order=[4,5].sort((a,b)=>(left[b]*bias[b])-(left[a]*bias[a]));
             for(const j of order){
                 if(!eligible[j])continue;
@@ -6875,7 +6881,7 @@ const rotaPlanner = (() => {
             for(const i of available){
                 let best=-1,score=-1;
                 for(let j=0;j<jobs.length;j++){
-                    if(!valid(i,j)||(isLoading(j)&&(count[j]<min[j-4]||count[j]>=max[j-4]))||(j>=6&&count[j]>=1))continue;
+                    if(!valid(i,j)||(isLoading(j)&&(count[j]<min[j-4]||count[j]>=crewLimit(j)))||(j>=6&&count[j]>=1))continue;
                     const mean=j<3?cfg.avg[j]/60:j===3?cfg.vegRate/60:j<6?cfg.loaderRates[j-4]/60:1;
                     const eff=rate(i,j)/Math.max(mean,.00001);
                     const s=(left[j]/Math.max(capacity[j]+rate(i,j),.00001))*eff*bias[j]*personBias[i][j]*(assigned[i]===j?1.12:1);
@@ -6897,7 +6903,7 @@ const rotaPlanner = (() => {
             if(printing&&duty[printer]?.job==="Route printing"&&pickedVeg.has(printer)&&left[3]>1e-6)leftVegForPrinting.add(printer);
             const active=roster.map((p,i)=>t>=p.from&&t<p.until&&!paused&&!duty[i]);
             const eligible=ready();
-            const key=active.join()+"|"+eligible.join()+"|"+freezerComplete()+"|"+chillerComplete()+"|"+vegComplete()+"|"+(left[6]<=1e-6)+"|"+(left[7]<=1e-6)+"|"+(t>=prepStart);
+            const key=active.join()+"|"+eligible.join()+"|"+freezerComplete()+"|"+chillerComplete()+"|"+vegComplete()+"|"+(left[6]<=1e-6)+"|"+(left[7]<=1e-6)+"|"+(t>=prepStart)+"|"+allOtherWorkDone();
             if(key!==lastKey){assigned=allocate(active,eligible);lastKey=key;}
             // Count only real transfers away from unfinished Veg, not breaks
             // or mandatory supervisor computer duties. Manual prep locks stay
@@ -6929,7 +6935,13 @@ const rotaPlanner = (() => {
             const queue=Math.max(0,initialQueue+Math.floor(frozenDone+1e-7)-ambientDone);
             if(counts[4]>=min[0]||counts[5]>=min[1]&&queue>1e-6)firstLoad=Math.min(firstLoad,t);
             if(counts[4]>=min[0]){const work=Math.min(left[4],cap[4]);left[4]-=work;frozenDone+=work;}
-            if(counts[5]>=min[1]){const work=Math.min(left[5],cap[5],queue);left[5]-=work;ambientDone+=work;}
+            if(counts[5]>=min[1]){
+                // All Ambient loaders are shown in the allocation, but only
+                // seven loader-equivalents contribute to the predicted rate.
+                const effectiveCapacity=Math.min(cap[5],cfg.loaderRates[1]/60*ambientEffectiveLimit);
+                const work=Math.min(left[5],effectiveCapacity,queue);
+                left[5]-=work;ambientDone+=work;
+            }
             left.forEach((v,j)=>{if(v<=1e-6){left[j]=0;if(!Number.isFinite(finish[j]))finish[j]=t+1;}});
         }
         const incomplete=left.reduce((n,v,j)=>n+(total[j]>0?v/total[j]:0),0);
@@ -6951,7 +6963,7 @@ const rotaPlanner = (() => {
         const timeline=jobs.map((j,i)=>({j,t:plan.finish[i],active:cfg.remaining[i]>0})).concat((plan.duties||[]).map(d=>({j:d.job,t:d.end,active:true}))).filter(e=>e.active&&Number.isFinite(e.t)).sort((a,b)=>a.t-b.t).map(e=>'<div class="rota-move"><span>'+fmt(e.t)+'</span><span>'+esc(e.j)+' complete</span></div>').join("");
         const fallback=cfg.roster.filter(p=>pickJobs.some((j,i)=>p.skill[i]&&!cfg.personal.some(x=>normal(x.name)===normal(p.name)&&x.building===j&&x.rate>0))).map(p=>p.name||p.raw);
         const resultHtml='<div class="stat" style="background:'+(done?"#e8f5e9":"#ffebee")+'"><div>Projected shift finish</div><strong style="font-size:1.6em">'+(done?fmt(plan.completion):"Incomplete plan")+'</strong><div>'+esc(summary)+'</div><div class="small">'+esc(cfg.date)+' · '+cfg.roster.length+' available staff · '+cfg.routes+' total routes</div></div>'+
-            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Staff remain in their allocated operational store, including after breaks, except for the permitted transfers below. Ambient loading waits for all Ambient picking to finish and the first Freezer van to be ready. Trained Freezer staff may join Ambient loading after both Freezer picking and loading are complete. Chiller and Veg staff may join Ambient picking or loading when their own picking is complete. BTO and Bude Link use manual durations, one person each. The planner prefers keeping Veg pickers together until Veg is complete and allocating BTO/Bude Link to other trained staff wherever feasible. Trained prep staff may help Veg beforehand when a transfer is unavoidable. A supervisor who leaves Veg for route printing is preferably allocated elsewhere after printing, including BTO or Bude Link, rather than returning to Veg. Afterwards they automatically join suitable trained work unless a follow-on job or standby is selected. Automatic transfers respect confirmed skills and store restrictions. Route printing and pre-loading computer work are assigned by supervisor rank (Symon, Alan, Roan, Michael), with their time removed from other jobs. No transfer time is included. Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned Freezer loading assumes the required Freezer stock is ready when loading starts. ':'')+'</p>'+
+            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Staff remain in their allocated operational store, including after breaks, except for the permitted transfers below. Ambient loading waits for all Ambient picking to finish and the first Freezer van to be ready. Trained Freezer staff may join Ambient loading after both Freezer picking and loading are complete. Chiller and Veg staff may join Ambient picking or loading when their own picking is complete. BTO and Bude Link use manual durations, one person each. The planner prefers keeping Veg pickers together until Veg is complete and allocating BTO/Bude Link to other trained staff wherever feasible. Trained prep staff may help Veg beforehand when a transfer is unavoidable. A supervisor who leaves Veg for route printing is preferably allocated elsewhere after printing, including BTO or Bude Link, rather than returning to Veg. Afterwards they automatically join suitable trained work unless a follow-on job or standby is selected. Automatic transfers respect confirmed skills and store restrictions. Route printing and pre-loading computer work are assigned by supervisor rank (Symon, Alan, Roan, Michael), with their time removed from other jobs. No transfer time is included. Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. All available trained staff can join Ambient loading once every other job is complete. Ambient loading remains one crew, and forecast speed is capped at seven loaders regardless of the final crew size. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned Freezer loading assumes the required Freezer stock is ready when loading starts. ':'')+'</p>'+
             '<div class="rota-grid">'+cards+'</div><h3>Completion timeline</h3>'+ (timeline||'<p class="small">No jobs completed.</p>')+
             '<h3>Staff allocation and movements</h3><div class="rota-grid">'+rows+'</div>';
         $("rotaResult").innerHTML=resultHtml;
@@ -6996,7 +7008,7 @@ const rotaPlanner = (() => {
             input("rotaRoutes","Total routes","number","","min=1 max=1000")+input("rotaUnits","Average units per route (main picking stores)","number","","min=1 step=any")+input("rotaVeg","Expected veg weight (kg)","number","0","min=0 step=any")+
             input("rotaPrepStart","BTO &amp; Bude Link start","time","22:00")+input("rotaBtoMinutes","BTO duration (minutes, 0 if not needed)","number","90","min=0 max=1440 step=1")+input("rotaBudeMinutes","Bude Link duration (minutes, 0 if not needed)","number","90","min=0 max=1440 step=1")+
             '<label>Freezer loading start method<select id="rotaMode"><option value="afterPicking">When Freezer picking finishes</option><option value="planned">Use planned Freezer loading start</option></select></label>'+
-            input("rotaMinF","Min Freezer loaders","number","4","min=1 max=8")+input("rotaMaxF","Max Freezer loaders","number","8","min=1 max=8")+input("rotaMinA","Min Ambient loaders","number","4","min=1 max=8")+input("rotaMaxA","Max Ambient loaders","number","8","min=1 max=8")+'</div>'+
+            input("rotaMinF","Min Freezer loaders","number","4","min=1 max=8")+input("rotaMaxF","Max Freezer loaders","number","8","min=1 max=8")+input("rotaMinA","Min Ambient loaders","number","4","min=1 max=8")+input("rotaMaxA","Max Ambient loaders while other jobs remain","number","7","min=1 max=8")+'</div>'+
             '<label><input type="checkbox" id="rotaAutoUnits" checked> Estimate route units from history</label><div id="rotaUnitEstimate" class="stat small" role="status" aria-live="polite"></div>'+
             '<details><summary><strong>Recalculate an ongoing shift</strong></summary><p class="small">Enter the current time and actual remaining work. Route printing is assumed complete after 22:15. If the pre-loading computer work has already been completed, tick the box below. Blank fields retain original estimated workload; enter 0 for completed work. Ambient remaining includes vans still at Freezer. Update each staff member’s availability if someone leaves or joins. Select the current job or store for staff who have already started, or explicitly mark them unassigned if they have not.</p><div class="rota-grid">'+input("rotaNow","Plan from (optional)","time")+'<label><input type="checkbox" id="rotaOfficeDone"> Pre-loading computer work already complete</label>'+
             jobs.map((job,i)=>input("rotaRemaining"+i,job+" remaining "+jobUnit(i),"number","","min=0 step="+(i>=4?"1":"any"))).join("")+'</div></details>'+
