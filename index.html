@@ -6708,7 +6708,10 @@ const rotaPlanner = (() => {
         const {roster,start,target,now,loading,brk,brkEnd,prepStart,min,max,afterPicking}=cfg;
         const left=cfg.remaining.slice(), total=left.slice(), finish=left.map(v=>v<=1e-6?(now??start):Infinity);
         let t=now??Math.min(start,prepStart,...roster.map(p=>p.from),...duties.map(d=>d.start));
-        const printEnd=duties.find(d=>d.job==="Route printing")?.end??-Infinity;
+        const printing=duties.find(d=>d.job==="Route printing");
+        const printEnd=printing?.end??-Infinity;
+        const printer=printing?.i??-1;
+        const preferNoVegReturn=Math.floor(seed/4)%4!==3;
         const officeEnd=duties.find(d=>d.job==="Computer work")?.end??-Infinity;
         const supervisors=new Set(duties.filter(d=>d.job==="Computer work"||cfg.supervision?.officeRequired&&officeEnd===-Infinity).map(d=>d.i));
         // A supervisor cannot enter the Freezer and then leave for computer work.
@@ -6727,6 +6730,7 @@ const rotaPlanner = (() => {
         const homes=roster.map(p=>p.homeIndex ?? -1);
         const canWork=(i,j)=>roster[i].skill[j]&&roster[i].rates[j]>0;
         const earlyVeg=i=>left[3]>1e-6&&canWork(i,3)&&roster[i].from<prepStart&&roster[i].until>Math.max(roster[i].from,now??roster[i].from);
+        const earlyPrinter=i=>i===printer&&earlyVeg(i)&&roster[i].from<printing.start;
         const homeOptions=roster.map((p,i)=>stores.map((_,h)=>h).filter(h=>(h!==0||!supervisors.has(i))&&jobs.some((_,j)=>jobStore[j]===h&&left[j]>1e-6&&canWork(i,j))));
         // Some trials reserve a full Ambient crew for concurrent loading; others rely
         // on trained Freezer, Chiller or Veg staff transferring when their work is done.
@@ -6746,9 +6750,16 @@ const rotaPlanner = (() => {
                 // Keep early Veg-trained staff available for their Veg crew if
                 // somebody else can cover the reservation. Retain a quarter of
                 // the search as unbiased fallback for difficult staffing mixes.
-                const vegPreference=i=>Math.floor(seed/4)%4!==3&&earlyVeg(i)?(j===3?8:-8):0;
+                const vegPreference=i=>preferNoVegReturn&&earlyVeg(i)?
+                    (earlyPrinter(i)?(j===3?-8:j>=6?16:4):(j===3?8:-8)):0;
                 const prepTime=Math.max(prepStart,now??prepStart);
-                const prepReady=i=>j>=6&&roster[i].from<=prepTime&&roster[i].until>prepTime&&!duties.some(d=>d.i===i&&d.start<=prepTime&&prepTime<d.end)?30:0;
+                const prepReady=i=>{
+                    if(j<6)return 0;
+                    // A printer can take prep straight after the 15-minute
+                    // route-printing block instead of pulling another Veg picker.
+                    const readyTime=preferNoVegReturn&&earlyPrinter(i)?Math.max(prepTime,printEnd):prepTime;
+                    return roster[i].from<=readyTime&&roster[i].until>readyTime&&!duties.some(d=>d.i===i&&d.start<=readyTime&&readyTime<d.end)?30:0;
+                };
                 const priority=i=>4/homeOptions[i].length + jobs.filter((_,k)=>jobStore[k]===h&&left[k]>0&&canWork(i,k)).length*.8 + personBias[i][j]*3+vegPreference(i)+prepReady(i);
                 return priority(b)-priority(a);
             });
@@ -6776,7 +6787,10 @@ const rotaPlanner = (() => {
                     if(h===0&&pickingCapacity[0]<=pickingCapacity[1])preference=2.5;
                     if(h===1&&pickingCapacity[0]>pickingCapacity[1]+1)preference=2;
                 }
-                if(Math.floor(seed/4)%4!==3&&h===3&&earlyVeg(i))preference*=seed%4===0?12:5;
+                if(preferNoVegReturn&&earlyVeg(i)){
+                    if(earlyPrinter(i))preference*=h===3?.2:2;
+                    else if(h===3)preference*=seed%4===0?12:5;
+                }
                 return demand[h]/(capacity[h]+1)*efficiency*preference;
             };
             const h=homeOptions[i].filter(h=>h<4||capacity[h]<1).sort((a,b)=>score(b)-score(a))[0];
@@ -6784,7 +6798,7 @@ const rotaPlanner = (() => {
             homes[i]=h;capacity[h]++;if(picksAtStart(i,h))pickingCapacity[h]++;
         }
         let frozenDone=0,ambientDone=0,initialPicking=null,earlyVegIdle=0;
-        const pickedVeg=new Set(),vegInterrupted=new Set();
+        const pickedVeg=new Set(),vegInterrupted=new Set(),leftVegForPrinting=new Set(),vegReturns=new Set();
         const initialQueue=total[5]-total[4];
         // Ambient can start only once all Ambient picking is done AND a Freezer van is ready.
         // The planned start setting affects Freezer only; waiting vans can queue at Ambient.
@@ -6809,11 +6823,21 @@ const rotaPlanner = (() => {
         // BTO and Bude Link reservations begin at prepStart, not at clock-in.
         // Veg is the early picking job at the Ambient site. A trained prep
         // worker can help there without committing to a new store before prep.
-        const beforePrep=i=>homes[i]>=4&&left[homes[i]+2]>1e-6&&t<prepStart;
-        const activeLock=i=>beforePrep(i)?-1:released(i)?nextJob(i):roster[i].lockIndex;
+        const beforePrep=i=>homes[i]>=4&&left[homes[i]+2]>1e-6&&t<prepStart&&
+            !(preferNoVegReturn&&leftVegForPrinting.has(i));
+        // An automatically assigned Ambient/Chiller supervisor may also
+        // help Veg until they leave for printing, then start their other job.
+        const beforePrintingVeg=i=>earlyPrinter(i)&&roster[i].homeIndex<0&&
+            (homes[i]===1||homes[i]===2)&&t<printing.start;
+        const earlyHelp=i=>beforePrep(i)||beforePrintingVeg(i);
+        const activeLock=i=>earlyHelp(i)?-1:released(i)?nextJob(i):roster[i].lockIndex;
         const allowedStore=(i,j)=>{
             if(explicitStandby(i))return false;
-            if(beforePrep(i))return j===3;
+            if(earlyHelp(i))return j===3;
+            // In continuity-first trials, do not send the printer back into Veg
+            // after prep unless explicitly requested. Fallback trials can
+            // return them if this is necessary to complete the shift.
+            if(j===3&&preferNoVegReturn&&leftVegForPrinting.has(i)&&homes[i]>=4&&released(i)&&nextJob(i)<0)return false;
             const h=currentHome(i);
             // Uncommitted prep staff can join any trained operational job, but
             // never another prep job. Once assigned, normal site rules apply.
@@ -6870,6 +6894,7 @@ const rotaPlanner = (() => {
             if(left.every(v=>v<=1e-6))break;
             const paused=t>=brk&&t<brkEnd;
             const duty=roster.map((_,i)=>duties.find(d=>d.i===i&&t>=d.start&&t<d.end));
+            if(printing&&duty[printer]?.job==="Route printing"&&pickedVeg.has(printer)&&left[3]>1e-6)leftVegForPrinting.add(printer);
             const active=roster.map((p,i)=>t>=p.from&&t<p.until&&!paused&&!duty[i]);
             const eligible=ready();
             const key=active.join()+"|"+eligible.join()+"|"+freezerComplete()+"|"+chillerComplete()+"|"+vegComplete()+"|"+(left[6]<=1e-6)+"|"+(left[7]<=1e-6)+"|"+(t>=prepStart);
@@ -6879,8 +6904,11 @@ const rotaPlanner = (() => {
             // honoured; an unavoidable transfer is allowed in a feasible plan.
             for(let i=0;i<assigned.length;i++){
                 if(!active[i]||left[3]<=1e-6)continue;
-                if(assigned[i]===3)pickedVeg.add(i);
-                else if(assigned[i]>=0&&pickedVeg.has(i))vegInterrupted.add(i);
+                if(assigned[i]===3){
+                    pickedVeg.add(i);
+                    if(leftVegForPrinting.has(i)&&t>=printEnd)vegReturns.add(i);
+                }
+                else if(assigned[i]>=0&&pickedVeg.has(i)&&!leftVegForPrinting.has(i))vegInterrupted.add(i);
                 else if(t<prepStart&&assigned[i]<0&&earlyVeg(i))earlyVegIdle++;
             }
             if(startingPreference&&initialPicking===null&&t>=start&&!paused)initialPicking=pickJobs.map((_,j)=>assigned.filter(x=>x===j).length);
@@ -6911,9 +6939,9 @@ const rotaPlanner = (() => {
         // Among plans that finish on time, keep the Veg team together before
         // optimising the final finish time. An on-time plan beats a late one;
         // if all candidates are late, finish speed remains the priority.
-        const score=done?(completion<=target?completion+1000*vegInterrupted.size+preferencePenalty+moves*.002+earlyVegIdle*.01:
-            20000+completion+preferencePenalty+vegInterrupted.size*.1+moves*.002):100000+incomplete*1000+moves*.002;
-        return {left,finish,completion,segments,moves,homes,initialPicking,firstLoad,duties,vegInterruptions:vegInterrupted.size,score,seed};
+        const score=done?(completion<=target?completion+1000*(vegInterrupted.size+vegReturns.size)+preferencePenalty+moves*.002+earlyVegIdle*.01:
+            20000+completion+preferencePenalty+(vegInterrupted.size+vegReturns.size)*.1+moves*.002):100000+incomplete*1000+moves*.002;
+        return {left,finish,completion,segments,moves,homes,initialPicking,firstLoad,duties,vegInterruptions:vegInterrupted.size,vegReturns:vegReturns.size,score,seed};
     }
     function display(cfg,plan){
         const done=Number.isFinite(plan.completion);
@@ -6923,7 +6951,7 @@ const rotaPlanner = (() => {
         const timeline=jobs.map((j,i)=>({j,t:plan.finish[i],active:cfg.remaining[i]>0})).concat((plan.duties||[]).map(d=>({j:d.job,t:d.end,active:true}))).filter(e=>e.active&&Number.isFinite(e.t)).sort((a,b)=>a.t-b.t).map(e=>'<div class="rota-move"><span>'+fmt(e.t)+'</span><span>'+esc(e.j)+' complete</span></div>').join("");
         const fallback=cfg.roster.filter(p=>pickJobs.some((j,i)=>p.skill[i]&&!cfg.personal.some(x=>normal(x.name)===normal(p.name)&&x.building===j&&x.rate>0))).map(p=>p.name||p.raw);
         const resultHtml='<div class="stat" style="background:'+(done?"#e8f5e9":"#ffebee")+'"><div>Projected shift finish</div><strong style="font-size:1.6em">'+(done?fmt(plan.completion):"Incomplete plan")+'</strong><div>'+esc(summary)+'</div><div class="small">'+esc(cfg.date)+' · '+cfg.roster.length+' available staff · '+cfg.routes+' total routes</div></div>'+
-            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Staff remain in their allocated operational store, including after breaks, except for the permitted transfers below. Ambient loading waits for all Ambient picking to finish and the first Freezer van to be ready. Trained Freezer staff may join Ambient loading after both Freezer picking and loading are complete. Chiller and Veg staff may join Ambient picking or loading when their own picking is complete. BTO and Bude Link use manual durations, one person each. The planner prefers keeping Veg pickers together until Veg is complete and allocating BTO/Bude Link to other trained staff wherever feasible. Trained prep staff may help Veg beforehand when a transfer is unavoidable. Afterwards they automatically join suitable trained work unless a follow-on job or standby is selected. Automatic transfers respect confirmed skills and store restrictions. Route printing and pre-loading computer work are assigned by supervisor rank (Symon, Alan, Roan, Michael), with their time removed from other jobs. No transfer time is included. Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned Freezer loading assumes the required Freezer stock is ready when loading starts. ':'')+'</p>'+
+            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Staff remain in their allocated operational store, including after breaks, except for the permitted transfers below. Ambient loading waits for all Ambient picking to finish and the first Freezer van to be ready. Trained Freezer staff may join Ambient loading after both Freezer picking and loading are complete. Chiller and Veg staff may join Ambient picking or loading when their own picking is complete. BTO and Bude Link use manual durations, one person each. The planner prefers keeping Veg pickers together until Veg is complete and allocating BTO/Bude Link to other trained staff wherever feasible. Trained prep staff may help Veg beforehand when a transfer is unavoidable. A supervisor who leaves Veg for route printing is preferably allocated elsewhere after printing, including BTO or Bude Link, rather than returning to Veg. Afterwards they automatically join suitable trained work unless a follow-on job or standby is selected. Automatic transfers respect confirmed skills and store restrictions. Route printing and pre-loading computer work are assigned by supervisor rank (Symon, Alan, Roan, Michael), with their time removed from other jobs. No transfer time is included. Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned Freezer loading assumes the required Freezer stock is ready when loading starts. ':'')+'</p>'+
             '<div class="rota-grid">'+cards+'</div><h3>Completion timeline</h3>'+ (timeline||'<p class="small">No jobs completed.</p>')+
             '<h3>Staff allocation and movements</h3><div class="rota-grid">'+rows+'</div>';
         $("rotaResult").innerHTML=resultHtml;
