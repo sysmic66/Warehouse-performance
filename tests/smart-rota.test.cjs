@@ -435,3 +435,35 @@ test('all-staff Ambient loading still excludes untrained workers and explicit st
   assert.ok(Number.isFinite(plan.completion));
   checkInvariants(config,plan);
 });
+
+test('Freezer, Ambient and Chiller are all allocated a trained picker at 22:15',()=>{
+  const roster=[
+    worker(0,[4,5]),worker(0,[4,5]),worker(1,[5]),worker(1,[5]),
+    worker(-1,[1,2,5],{from:1320}),
+    worker(-1,[2],{from:1380,rates:[60,60,240,60,30,30,60,60]})
+  ];
+  const config=cfg(roster,[180,300,90,0,20,20,0,0]);
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.ok(plan.firstPicking.every(t=>t===1335));
+  assert.equal(segment(plan,4,'Chiller').start,1335);
+  checkInvariants(config,plan);
+});
+
+test('the planner reports a later Chiller start if its only trained picker is not available at 22:15',()=>{
+  const roster=[worker(0,[4,5]),worker(0,[4,5]),worker(1,[5]),worker(1,[5]),worker(2,[5],{from:1360})];
+  const config=cfg(roster,[120,180,90,0,20,20,0,0]);
+  const plan=best(config);
+  assert.equal(plan.firstPicking[0],1335);
+  assert.equal(plan.firstPicking[1],1335);
+  assert.equal(plan.firstPicking[2],1360);
+  checkInvariants(config,plan);
+});
+
+test('all three picking stores follow a changed main start time after printing',()=>{
+  const roster=[worker(0,[4,5]),worker(0,[4,5]),worker(1,[5],{name:'Alan Walker'}),worker(1,[5]),worker(2,[5])];
+  const config=cfg(roster,[120,180,90,0,20,20,0,0],{start:1350,supervision:{officeRequired:true}});
+  const plan=best(config);
+  assert.ok(plan.firstPicking.every(t=>t===1350));
+  checkInvariants(config,plan);
+});
