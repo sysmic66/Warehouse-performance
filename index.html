@@ -6338,6 +6338,8 @@ $("forecastBreakResults").innerHTML = `
 const rotaPlanner = (() => {
     const jobs = ["Freezer","Ambient","Chiller","Veg","Freezer loading","Ambient loading"];
     const pickJobs = jobs.slice(0,3);
+    const stores = ["Freezer","Ambient","Chiller","Veg"];
+    const jobStore = [0,1,2,3,0,1];
     const colours = ["#e3f2fd","#fff3e0","#fff9c4","#e8f5e9","#e3f2fd","#fff3e0"];
     const days = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
     const $ = id => document.getElementById(id);
@@ -6447,7 +6449,7 @@ const rotaPlanner = (() => {
         return first.length===1?first[0]:"";
     }
     function person(raw,role,start,end,conflict=false){
-        return {raw,role,name:resolveName(raw),start,end:end||$("rotaTarget").value,active:!roleManager(role)&&!conflict,lock:"",conflict};
+        return {raw,role,name:resolveName(raw),start,end:end||$("rotaTarget").value,active:!roleManager(role)&&!conflict,lock:"",home:"",conflict};
     }
     function clearResult(){
         result=null;
@@ -6474,6 +6476,7 @@ const rotaPlanner = (() => {
                 '<label>Match existing staff record</label><select data-i="'+i+'" data-change="name"><option value="">Unmatched / use store average</option>'+[...new Set([...names,...(p.name?[p.name]:[])])].map(n=>'<option value="'+esc(n)+'" '+(n===p.name?"selected":"")+'>'+esc(n)+'</option>').join("")+'</select>'+
                 '<div class="rota-grid"><label>Available from<input type="time" data-i="'+i+'" data-change="start" value="'+esc(p.start)+'"></label><label>Available until<input type="time" data-i="'+i+'" data-change="end" value="'+esc(p.end)+'"></label></div>'+
                 '<div class="small">Confirmed skills (tick all permitted jobs)</div><div class="rota-skills">'+jobs.map((job,j)=>'<label style="background:'+colours[j]+'"><input type="checkbox" data-i="'+i+'" data-skill="'+j+'" '+(prof.skills.includes(job)?"checked":"")+'>'+esc(job)+'</label>').join("")+'</div>'+
+                '<label>Allocated store<select data-i="'+i+'" data-change="home"><option value="">Auto allocate (before shift)</option><option value="unassigned" '+(p.home==="unassigned"?"selected":"")+'>Not started / unassigned</option>'+stores.map(store=>'<option '+(p.home===store?"selected":"")+'>'+esc(store)+'</option>').join("")+'</select></label>'+
                 '<label>Lock first task (until complete)</label><select data-i="'+i+'" data-change="lock"><option value="">Auto allocate</option>'+jobs.map(job=>'<option '+(p.lock===job?"selected":"")+'>'+esc(job)+'</option>').join("")+'</select>'+
                 '<button type="button" data-remove="'+i+'" style="background:#666">Remove from this plan</button></div>';
         }).join(""):'<p class="small">Import an ODS rota or add staff manually.</p>';
@@ -6604,7 +6607,11 @@ const rotaPlanner = (() => {
                 return found?found.rate:avg[i];
             }).concat(vegSummary.kgRate||0,...loaderRates);
             if(p.lock && !prof.skills.includes(p.lock))throw Error(p.raw+" is locked to a job without a confirmed skill.");
-            return {...p,from,until,skill,rates,lockIndex:jobs.indexOf(p.lock)};
+            const lockIndex=jobs.indexOf(p.lock), homeIndex=stores.indexOf(p.home);
+            if(now!==null&&from<now&&until>now&&!p.home&&lockIndex<0)throw Error("Select "+p.raw+"'s current store (or Not started / unassigned) before recalculating an ongoing shift.");
+            if(homeIndex>=0&&!skill.some((s,j)=>s&&jobStore[j]===homeIndex))throw Error(p.raw+" has no confirmed skills in "+p.home+".");
+            if(homeIndex>=0&&lockIndex>=0&&jobStore[lockIndex]!==homeIndex)throw Error(p.raw+"'s first task must be in their allocated store.");
+            return {...p,from,until,skill,rates,lockIndex,homeIndex:homeIndex>=0?homeIndex:lockIndex>=0?jobStore[lockIndex]:-1};
         });
         if(!roster.length)throw Error("No available operational staff selected.");
         const identity=roster.map(p=>normal(p.name||p.raw));
@@ -6625,6 +6632,41 @@ const rotaPlanner = (() => {
         const rand=()=>{random=(Math.imul(random,1664525)+1013904223)>>>0;return random/4294967296;};
         const bias=jobs.map((_,j)=>seed===0?1:Math.pow(2,(rand()-.5)*3));
         const personBias=roster.map(()=>jobs.map(()=>seed===0?1:.85+rand()*.3));
+        // Choose one store per person for the entire plan, including breaks and standby.
+        // Reserve crews and specialist coverage before distributing flexible staff.
+        const homes=roster.map(p=>p.homeIndex ?? -1);
+        const canWork=(i,j)=>roster[i].skill[j]&&roster[i].rates[j]>0;
+        const homeOptions=roster.map((p,i)=>stores.map((_,h)=>h).filter(h=>jobs.some((_,j)=>jobStore[j]===h&&left[j]>1e-6&&canWork(i,j))));
+        const needed=jobs.map((_,j)=>({j,n:left[j]>1e-6?(j>=4?min[j-4]:1):0})).filter(x=>x.n>0);
+        needed.sort((a,b)=>{
+            const eligible=x=>roster.filter((p,i)=>canWork(i,x.j)&&(homes[i]<0||homes[i]===jobStore[x.j])).length/x.n;
+            return eligible(a)/bias[a.j]-eligible(b)/bias[b.j] || b.n-a.n;
+        });
+        for(const {j,n} of needed){
+            const h=jobStore[j];
+            let covered=roster.filter((p,i)=>homes[i]===h&&canWork(i,j)).length;
+            const candidates=roster.map((_,i)=>i).filter(i=>homes[i]<0&&canWork(i,j)).sort((a,b)=>{
+                const priority=i=>4/homeOptions[i].length + jobs.filter((_,k)=>jobStore[k]===h&&left[k]>0&&canWork(i,k)).length*.8 + personBias[i][j]*3;
+                return priority(b)-priority(a);
+            });
+            for(const i of candidates){if(covered>=n)break;homes[i]=h;covered++;}
+        }
+        const demand=stores.map((_,h)=>jobs.reduce((sum,_,j)=>{
+            if(jobStore[j]!==h||left[j]<=0)return sum;
+            const mean=j<3?cfg.avg[j]:j===3?cfg.vegRate:cfg.loaderRates[j-4];
+            return sum+left[j]/Math.max(mean,.00001)*bias[j];
+        },0));
+        const capacity=stores.map((_,h)=>homes.filter(x=>x===h).length);
+        const flexible=roster.map((_,i)=>i).filter(i=>homes[i]<0&&homeOptions[i].length).sort((a,b)=>homeOptions[a].length-homeOptions[b].length||personBias[b][0]-personBias[a][0]);
+        for(const i of flexible){
+            const score=h=>{
+                const relevant=jobs.map((_,j)=>j).filter(j=>jobStore[j]===h&&left[j]>0&&canWork(i,j));
+                const efficiency=Math.max(...relevant.map(j=>roster[i].rates[j]/Math.max(j<3?cfg.avg[j]:j===3?cfg.vegRate:cfg.loaderRates[j-4],.00001)*personBias[i][j]));
+                return demand[h]/(capacity[h]+1)*efficiency;
+            };
+            const h=homeOptions[i].slice().sort((a,b)=>score(b)-score(a))[0];
+            homes[i]=h;capacity[h]++;
+        }
         let frozenDone=0,ambientDone=0;
         const initialQueue=total[5]-total[4];
         const ready=()=>[t>=start,t>=start,t>=start,true, t>=loading||afterPicking, t>=loading||afterPicking].map((v,j)=>v&&left[j]>1e-6&&(j!==4||!afterPicking||left[0]<=1e-6)&&(j!==5||(!afterPicking||left[1]<=1e-6)&&initialQueue+Math.floor(frozenDone+1e-7)>1e-6));
@@ -6632,7 +6674,7 @@ const rotaPlanner = (() => {
         function allocate(active,eligible){
             const out=roster.map(()=>-1);
             const count=jobs.map(()=>0), capacity=jobs.map(()=>0);
-            const valid=(i,j)=>active[i]&&eligible[j]&&roster[i].skill[j]&&rate(i,j)>0&&out[i]===-1&&(roster[i].lockIndex<0||left[roster[i].lockIndex]<=1e-6||roster[i].lockIndex===j);
+            const valid=(i,j)=>active[i]&&eligible[j]&&homes[i]===jobStore[j]&&roster[i].skill[j]&&rate(i,j)>0&&out[i]===-1&&(roster[i].lockIndex<0||left[roster[i].lockIndex]<=1e-6||roster[i].lockIndex===j);
             const assign=(i,j)=>{out[i]=j;count[j]++;capacity[j]+=rate(i,j);};
             // Honour locks while their task is outstanding, even if the job is not ready.
             for(let i=0;i<roster.length;i++){const j=roster[i].lockIndex;if(j>=0&&valid(i,j)&&(j<4||count[j]<max[j-4]))assign(i,j);}
@@ -6694,17 +6736,17 @@ const rotaPlanner = (() => {
         }
         const incomplete=left.reduce((n,v,j)=>n+(total[j]>0?v/total[j]:0),0);
         const done=incomplete<1e-7, completion=done?Math.max(...finish):Infinity;
-        return {left,finish,completion,segments,moves,score:done?completion+moves*.002:100000+incomplete*1000+moves*.002,seed};
+        return {left,finish,completion,segments,moves,homes,score:done?completion+moves*.002:100000+incomplete*1000+moves*.002,seed};
     }
     function display(cfg,plan){
         const done=Number.isFinite(plan.completion);
         const summary=done?(plan.completion<=cfg.target ? (cfg.target-plan.completion)+" minutes before target" : (plan.completion-cfg.target)+" minutes after target"):"Not all work can finish within the entered staff availability.";
         const cards=jobs.map((j,i)=>'<div class="stat" style="background:'+colours[i]+'"><div>'+esc(j)+'</div><strong>'+(cfg.remaining[i]>0?fmt(plan.finish[i]):"Not required")+'</strong><div class="small">'+Math.round(cfg.remaining[i]).toLocaleString("en-GB")+' '+(i<3?"units":i===3?"kg":"vans")+(plan.left[i]>.0001?' · '+Math.ceil(plan.left[i])+' remaining':'')+'</div></div>').join("");
-        const rows=cfg.roster.map((p,i)=>'<div class="stat"><strong>'+esc(p.name||p.raw)+'</strong><div class="small">'+esc(p.name&&p.name!==p.raw?p.raw:"")+' '+fmt(p.from)+'–'+fmt(p.until)+'</div>'+ (plan.segments[i].length?plan.segments[i].map(s=>'<div class="rota-move"><span>'+fmt(s.start)+'–'+fmt(s.end)+'</span><span style="background:'+(colours[jobs.indexOf(s.job)]||"#eee")+'">'+esc(s.job)+'</span></div>').join(""):'<p class="small">No work allocated in this planning period.</p>')+'</div>').join("");
+        const rows=cfg.roster.map((p,i)=>'<div class="stat"><strong>'+esc(p.name||p.raw)+'</strong><div class="small">'+esc(p.name&&p.name!==p.raw?p.raw:"")+' · '+esc(stores[plan.homes[i]]||"Unallocated")+' · '+fmt(p.from)+'–'+fmt(p.until)+'</div>'+ (plan.segments[i].length?plan.segments[i].map(s=>'<div class="rota-move"><span>'+fmt(s.start)+'–'+fmt(s.end)+'</span><span style="background:'+(colours[jobs.indexOf(s.job)]||"#eee")+'">'+esc(s.job)+'</span></div>').join(""):'<p class="small">No work allocated in this planning period.</p>')+'</div>').join("");
         const timeline=jobs.map((j,i)=>({j,t:plan.finish[i],active:cfg.remaining[i]>0})).filter(e=>e.active&&Number.isFinite(e.t)).sort((a,b)=>a.t-b.t).map(e=>'<div class="rota-move"><span>'+fmt(e.t)+'</span><span>'+esc(e.j)+' complete</span></div>').join("");
         const fallback=cfg.roster.filter(p=>pickJobs.some((j,i)=>p.skill[i]&&!cfg.personal.some(x=>normal(x.name)===normal(p.name)&&x.building===j&&x.rate>0))).map(p=>p.name||p.raw);
         const resultHtml='<div class="stat" style="background:'+(done?"#e8f5e9":"#ffebee")+'"><div>Projected shift finish</div><strong style="font-size:1.6em">'+(done?fmt(plan.completion):"Incomplete plan")+'</strong><div>'+esc(summary)+'</div><div class="small">'+esc(cfg.date)+' · '+cfg.roster.length+' available staff · '+cfg.routes+' total routes</div></div>'+
-            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned loading assumes the required picked stock is ready when loading starts. ':'')+'</p>'+
+            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Each person stays in one store for the whole plan, including after breaks. Freezer and Ambient picking can move to their corresponding loading tasks. Veg and Chiller are separate assignments. Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned loading assumes the required picked stock is ready when loading starts. ':'')+'</p>'+
             '<div class="rota-grid">'+cards+'</div><h3>Completion timeline</h3>'+ (timeline||'<p class="small">No jobs completed.</p>')+
             '<h3>Staff allocation and movements</h3><div class="rota-grid">'+rows+'</div>';
         $("rotaResult").innerHTML=resultHtml;
@@ -6725,7 +6767,7 @@ const rotaPlanner = (() => {
             // Discard an in-flight result if the signed-in session or any input changed.
             if(token!==calculationToken||!currentUser)return;
             display(cfg,simulate(cfg,best.seed,true));
-            status(Number.isFinite(best.completion)?"Recommended plan calculated. Change availability, locks or remaining work and recalculate as needed.":"Best available plan is incomplete. Review skills, crew minimums and staff finish times.");
+            status(Number.isFinite(best.completion)?"Recommended plan calculated. Change availability, locks or remaining work and recalculate as needed.":"Best available plan is incomplete without switching stores. Review allocations, skills, crew minimums and staff finish times. Change a store manually only if practical.");
         }catch(err){if(token===calculationToken)status(err.message||"Could not calculate the plan.");}
         finally{button.disabled=false;}
     }
@@ -6750,9 +6792,9 @@ const rotaPlanner = (() => {
             '<label>Loading start method<select id="rotaMode"><option value="afterPicking">When site picking finishes</option><option value="planned">Use planned loading start</option></select></label>'+
             input("rotaMinF","Min Freezer loaders","number","4","min=1 max=8")+input("rotaMaxF","Max Freezer loaders","number","8","min=1 max=8")+input("rotaMinA","Min Ambient loaders","number","4","min=1 max=8")+input("rotaMaxA","Max Ambient loaders","number","8","min=1 max=8")+'</div>'+
             '<label><input type="checkbox" id="rotaAutoUnits" checked> Estimate route units from history</label><div id="rotaUnitEstimate" class="stat small" role="status" aria-live="polite"></div>'+
-            '<details><summary><strong>Recalculate an ongoing shift</strong></summary><p class="small">Enter the current time and actual remaining work. Blank fields retain original estimated workload; enter 0 for completed work. Ambient remaining includes vans still at Freezer. Update each staff member’s availability if someone leaves or joins.</p><div class="rota-grid">'+input("rotaNow","Plan from (optional)","time")+
+            '<details><summary><strong>Recalculate an ongoing shift</strong></summary><p class="small">Enter the current time and actual remaining work. Blank fields retain original estimated workload; enter 0 for completed work. Ambient remaining includes vans still at Freezer. Update each staff member’s availability if someone leaves or joins. Select the current store for staff who have already started, or explicitly mark them unassigned if they have not.</p><div class="rota-grid">'+input("rotaNow","Plan from (optional)","time")+
             jobs.map((job,i)=>input("rotaRemaining"+i,job+" remaining "+(i<3?"units":i===3?"kg":"vans"),"number","","min=0 step="+(i>=4?"1":"any"))).join("")+'</div></details>'+
-            '<h3>3. Available staff and restrictions</h3><p class="small">Check skills and shift end times. A lock reserves a person for that job until it completes; afterwards they can move to another confirmed job. Unticked staff are not assigned. Confirmed skills for matched staff are remembered on this device only. Imported rotas and plans stay in the signed-in session; nothing is written to Firestore.</p>'+
+            '<h3>3. Available staff and restrictions</h3><p class="small">Check skills and shift end times. Staff stay in one allocated store throughout the plan to avoid travel and clothing changes. They may pick and load within that store if trained. Select a store manually to override the allocation; a first-task lock also fixes the store. Unticked staff are not assigned. Confirmed skills for matched staff are remembered on this device only. Imported rotas and plans stay in the signed-in session; nothing is written to Firestore.</p>'+
             '<div class="rota-grid"><label>Add existing staff member<select id="rotaAddSelect"></select></label><button type="button" id="rotaAdd">Add to plan</button></div>'+
             '<div id="rotaPeople" class="rota-grid"></div><button type="button" id="rotaRun" class="success">Calculate / recalculate rota</button><p id="rotaStatus" role="status" aria-live="polite" class="small"></p><h3>Recommended plan</h3><div id="rotaResult"></div><button type="button" id="rotaOpenForecast">View plan in Shift Forecast</button>';
         $("rotaDate").value=$("forecastDate").value||shiftDateString();
@@ -6791,7 +6833,7 @@ const rotaPlanner = (() => {
                 }
                 invalidate();renderPeople();return;
             }
-            const key=el.dataset.change;if(!["active","name","start","end","lock"].includes(key))return;
+            const key=el.dataset.change;if(!["active","name","start","end","lock","home"].includes(key))return;
             p[key]=key==="active"?el.checked:el.value;
             invalidate();if(key==="name")renderPeople();
         });
