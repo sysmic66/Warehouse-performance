@@ -6341,7 +6341,7 @@ const rotaPlanner = (() => {
     const stores = ["Freezer","Ambient","Chiller","Veg","BTO","Bude Link"];
     const jobStore = [0,1,2,3,0,1,4,5];
     const isLoading=j=>j===4||j===5;
-    const followOnJobs=j=>j>=6?jobs.slice(0,6):j===2||j===3?[jobs[1],jobs[5]]:[];
+    const followOnJobs=j=>j===7?jobs.slice(0,6):j===2||j===3?[jobs[1],jobs[5]]:[];
     const jobUnit=i=>i<3?"units":i===3?"kg":i<6?"vans":"minutes";
     const jobLabels = ["Freezer picking","Ambient picking","Chiller picking","Veg picking","Freezer loading","Ambient loading","BTO","Bude Link"];
     const colours = ["#e3f2fd","#fff3e0","#fff9c4","#e8f5e9","#e3f2fd","#fff3e0","#ede7f6","#e0f2f1"];
@@ -6453,7 +6453,9 @@ const rotaPlanner = (() => {
         return first.length===1?first[0]:"";
     }
     function person(raw,role,start,end,conflict=false){
-        return {raw,role,name:resolveName(raw),start,end:end||$("rotaTarget").value,active:!roleManager(role)&&!conflict,lock:"",home:"",next:"",conflict};
+        const name=resolveName(raw);
+        // The named supervisors are operational by default when on the rota.
+        return {raw,role,name,start,end:end||$("rotaTarget").value,active:(!roleManager(role)||Number.isFinite(supervisorRank({name,raw})))&&!conflict,lock:"",home:"",next:"",conflict};
     }
     function clearResult(){
         result=null;
@@ -6490,6 +6492,10 @@ const rotaPlanner = (() => {
     }
     function renderPeople(){
         const names=Array.isArray(staffNames)?staffNames:[];
+        const lead=people.filter(p=>{
+            if(!p.active||supervisorRank(p)>1)return false;
+            try{return minute(p.start)<=1320&&minute(p.end)>=1335;}catch(_){return false;}
+        }).sort((a,b)=>supervisorRank(a)-supervisorRank(b))[0];
         const counts=jobs.map(job=>people.filter(p=>p.active&&p.lock===job).length);
         const available=people.filter(p=>p.active).length;
         $("rotaAllocationSummary").innerHTML=people.length?'<strong>'+available+' available</strong><div class="rota-skills">'+jobs.map((job,j)=>'<span style="background:'+colours[j]+'">'+esc(jobLabels[j])+': '+counts[j]+'</span>').join("")+'<span style="background:#eee">Auto / store only: '+(available-counts.reduce((a,b)=>a+b,0))+'</span></div>':"";
@@ -6502,8 +6508,11 @@ const rotaPlanner = (() => {
             const quick=p.next==="standby"?[]:dutyHome===0?[4,5]:dutyHome===1?[5]:dutyHome===2||dutyHome===3||jobIndex>=6&&nextIndex<0?[1,5]:[];
             return '<div class="stat rota-person"><div class="rota-person-title"><strong>'+esc(p.name||p.raw)+'</strong> <span class="small">'+esc(p.role)+'</span><label><input type="checkbox" data-i="'+i+'" data-change="active" '+(p.active?"checked":"")+'> Available</label></div>'+
                 (p.conflict?'<p class="small" style="color:#a33">Conflicting or duplicate rota entry — check before enabling.</p>':'')+
+                (p.active&&supervisorRank(p)===3?'<p class="small"><strong>Standing rule:</strong> Veg until complete.</p>':
+                    p===lead?'<p class="small"><strong>Standing rule:</strong> '+(supervisorRank(p)===1?'Veg until 22:00, then ':'')+'route printing, Bude Link and computer work.</p>':'')+
                 '<div class="small">'+esc(p.start)+'–'+esc(p.end)+(p.name&&p.name!==p.raw?' · '+esc(p.raw):!p.name?' · Unmatched name':'')+'</div>'+
                 '<label>Starting / current job<select data-i="'+i+'" data-change="assignment" '+(!p.active?"disabled":"")+' style="background:'+(jobIndex>=0?colours[jobIndex]:homeIndex>=0?colours[homeIndex]:"#fff")+';color:#172b40"><option value="" '+(value===""?"selected":"")+'>Auto allocate</option><optgroup label="Assign a job">'+jobs.map((job,j)=>'<option value="job:'+esc(job)+'" '+(value==="job:"+job?"selected":"")+'>'+esc(jobLabels[j])+'</option>').join("")+'</optgroup><optgroup label="Other options"><option value="unassigned" '+(value==="unassigned"?"selected":"")+'>Not started / unassigned</option>'+stores.slice(0,4).map(store=>'<option value="store:'+esc(store)+'" '+(value==="store:"+store?"selected":"")+'>'+esc(store)+' — choose job automatically</option>').join("")+'</optgroup></select></label>'+
+                (p.active&&jobIndex===6?'<p class="small"><strong>After BTO:</strong> Ambient picking or loading (confirmed skills).</p>':'')+
                 (p.active&&followOn.length?'<label>After '+esc(jobLabels[jobIndex])+'<select data-i="'+i+'" data-change="next"><option value="" '+(!p.next?"selected":"")+'>Auto — help with suitable outstanding work</option><option value="standby" '+(p.next==="standby"?"selected":"")+'>Standby / no further job</option>'+followOn.map(job=>'<option value="'+esc(job)+'" '+(p.next===job?"selected":"")+'>'+esc(jobLabels[jobs.indexOf(job)])+'</option>').join("")+'</select></label>':'')+
                 (p.active&&quick.filter(j=>j!==jobIndex&&j!==nextIndex).length?'<div class="rota-skills">'+quick.filter(j=>j!==jobIndex&&j!==nextIndex).map(j=>skillOption(j,j===1?"Can help Ambient picking later":j===5&&dutyHome!==1?"Can help Ambient loading later":j===4?"Can also load Freezer":"Can also load Ambient")).join("")+'</div>':'')+
                 '<details data-person-details="'+i+'" '+(p.detailsOpen?"open":"")+'><summary class="small">Staff details & skills</summary>'+
@@ -6630,7 +6639,7 @@ const rotaPlanner = (() => {
         const min=[num("rotaMinF",1,8,true),num("rotaMinA",1,8,true)];
         const max=[num("rotaMaxF",1,8,true),num("rotaMaxA",1,8,true)];
         if(min.some((m,i)=>m>max[i]))throw Error("Maximum crew must be at least minimum crew.");
-        const roster=people.filter(p=>p.active).map(p=>{
+        let roster=people.filter(p=>p.active).map(p=>{
             const prof=getProfile(p);const from=minute(p.start),until=minute(p.end);
             if(until<=from)throw Error("Check "+p.raw+"'s availability times.");
             const lockIndex=jobs.indexOf(p.lock),nextIndex=followOnJobs(lockIndex).includes(p.next)?jobs.indexOf(p.next):-1;
@@ -6647,12 +6656,14 @@ const rotaPlanner = (() => {
             return {...p,from,until,skill,rates,lockIndex,nextIndex,homeIndex:homeIndex>=0?homeIndex:lockIndex>=0?jobStore[lockIndex]:-1};
         });
         if(!roster.length)throw Error("No available operational staff selected.");
+        const standing=applyStandingRules({roster,remaining,now});
+        roster=standing.roster;
         const identity=roster.map(p=>normal(p.name||p.raw));
         if(new Set(identity).size!==identity.length)throw Error("Two available staff rows refer to the same person. Remove or correct the duplicate.");
         for(let j=0;j<jobs.length;j++)if(remaining[j]>0&&roster.filter(p=>p.skill[j]&&p.rates[j]>0).length<(isLoading(j)?min[j-4]:1))throw Error("Not enough confirmed trained staff for "+jobs[j]+". Select a starting job or confirm skills.");
         for(let j=6;j<8;j++)if(remaining[j]>0&&roster.filter(p=>p.lockIndex===j).length>1)throw Error("Assign only one person to "+jobs[j]+".");
         const officeRequired=(frozen>0||ambient>0)&&!(now!==null&&(frozen<routes||ambient<routes||$("rotaOfficeDone").checked));
-        return {date,start,target,now,loading,brk,brkEnd,prepStart,remaining,min,max,roster,supervision:{officeRequired},afterPicking:value("rotaMode")==="afterPicking",description:estimated?estimated.description+" Estimated "+Math.round(estimated.mainUnits)+" main picking units per route"+(estimated.overall!==null?" ("+Math.round(estimated.overall)+" overall units per route from "+estimated.overallCount+" shifts with totals)":"")+".":"Manual main-store units per route. "+hist.splitDescription,avg,vegRate:vegSummary.kgRate,loaderRates,personal,split:hist.siteShares,routes,units,veg};
+        return {date,start,target,now,loading,brk,brkEnd,prepStart,remaining,min,max,roster,standingRules:true,standingLeader:standing.leader,supervision:{officeRequired},afterPicking:value("rotaMode")==="afterPicking",description:estimated?estimated.description+" Estimated "+Math.round(estimated.mainUnits)+" main picking units per route"+(estimated.overall!==null?" ("+Math.round(estimated.overall)+" overall units per route from "+estimated.overallCount+" shifts with totals)":"")+".":"Manual main-store units per route. "+hist.splitDescription,avg,vegRate:vegSummary.kgRate,loaderRates,personal,split:hist.siteShares,routes,units,veg};
     }
     // Highest available supervisor first. Match the roster's full or short name.
     const supervisorRank=p=>{
@@ -6661,9 +6672,45 @@ const rotaPlanner = (() => {
         const rank=ranks.indexOf(first==="simon"?"symon":first==="mike"?"michael":first);
         return rank<0?Infinity:rank;
     };
+    // Standing rules are explicit, not inferred skill guesses. They apply to
+    // the selected shift roster (the availability checkbox still controls absence).
+    function applyStandingRules(cfg){
+        const {remaining,now}=cfg;
+        const roster=cfg.roster.map(p=>({...p,skill:p.skill.slice()}));
+        const at=Math.max(1320,now??1320), printUntil=Math.max(1335,at+1);
+        const ranked=roster.map((p,i)=>({p,i,rank:supervisorRank(p)}))
+            .filter(x=>x.rank<=1&&x.p.from<=at&&x.p.until>=printUntil).sort((a,b)=>a.rank-b.rank);
+        const leader=ranked[0]?.i??-1;
+        function reserve(i,j){
+            const p=roster[i];
+            p.skill[j]=true;
+            p.lockIndex=j;
+            p.homeIndex=jobStore[j];
+            p.nextIndex=-1;
+            p.next="";
+        }
+        if(remaining[3]>1e-6)roster.forEach((p,i)=>{
+            if(supervisorRank(p)===3&&p.until>(now??p.from)){
+                reserve(i,3);
+                p.ruleMikeVeg=true;
+            }
+        });
+        if(leader>=0&&remaining[7]>1e-6){
+            if(roster.some((p,i)=>i!==leader&&p.lockIndex===7))
+                throw Error("Bude Link is reserved for "+(roster[leader].name||roster[leader].raw)+". Change the other Bude Link assignment to Auto allocate or another job.");
+            reserve(leader,7);
+            roster[leader].ruleBudeLeader=true;
+        }
+        if(leader>=0&&supervisorRank(roster[leader])===1){
+            roster[leader].ruleAlanVeg=true;
+            roster[leader].skill[3]=true;
+        }
+        return {roster,leader};
+    }
     function scheduleSupervisor(cfg, provisionalLoad=null){
         if(!cfg.supervision)return [];
-        const ranked=cfg.roster.map((p,i)=>({p,i,rank:supervisorRank(p)})).filter(x=>Number.isFinite(x.rank)).sort((a,b)=>a.rank-b.rank);
+        const ranked=cfg.roster.map((p,i)=>({p,i,rank:supervisorRank(p)})).filter(x=>Number.isFinite(x.rank)&&
+            (!cfg.standingRules||cfg.standingLeader<0||x.i===cfg.standingLeader)).sort((a,b)=>a.rank-b.rank);
         const duties=[];
         const covers=(p,a,b)=>p.from<=a&&p.until>=b&&(a>=cfg.brkEnd||b<=cfg.brk);
         const printStart=Math.max(1320,cfg.now??1320);
@@ -6774,7 +6821,8 @@ const rotaPlanner = (() => {
                     const readyTime=preferNoVegReturn&&earlyPrinter(i)?Math.max(prepTime,printEnd):prepTime;
                     return roster[i].from<=readyTime&&roster[i].until>readyTime&&!duties.some(d=>d.i===i&&d.start<=readyTime&&readyTime<d.end)?30:0;
                 };
-                const priority=i=>4/homeOptions[i].length + jobs.filter((_,k)=>jobStore[k]===h&&left[k]>0&&canWork(i,k)).length*.8 + personBias[i][j]*3+vegPreference(i)+prepReady(i)+(startingPreference&&canStartPicking(i,j)?30:0);
+                const btoFollowOn=i=>cfg.standingRules&&j===6?6*Number(canWork(i,1))+6*Number(canWork(i,5)):0;
+                const priority=i=>4/homeOptions[i].length + jobs.filter((_,k)=>jobStore[k]===h&&left[k]>0&&canWork(i,k)).length*.8 + personBias[i][j]*3+vegPreference(i)+prepReady(i)+(startingPreference&&canStartPicking(i,j)?30:0)+btoFollowOn(i);
                 return priority(b)-priority(a);
             });
             for(const i of candidates){if(covered>=n)break;homes[i]=h;covered++;}
@@ -6831,11 +6879,13 @@ const rotaPlanner = (() => {
         const followHome=roster.map(()=>-1);
         const released=i=>homes[i]===2?chillerComplete():homes[i]===3?vegComplete():
             homes[i]>=4&&left[homes[i]+2]<=1e-6;
-        const nextJob=i=>roster[i].nextIndex??-1;
-        const explicitStandby=i=>released(i)&&roster[i].next==="standby";
+        const fixedBto=i=>cfg.standingRules&&homes[i]===4;
+        const nextJob=i=>fixedBto(i)?-1:roster[i].nextIndex??-1;
+        const explicitStandby=i=>!fixedBto(i)&&released(i)&&roster[i].next==="standby";
         const currentHome=i=>{
             const h=homes[i];
             if(!released(i))return h;
+            if(fixedBto(i))return 1;
             if(nextJob(i)>=0)return jobStore[nextJob(i)];
             if(h>=4)return followHome[i];
             return h;
@@ -6843,13 +6893,14 @@ const rotaPlanner = (() => {
         // BTO and Bude Link reservations begin at prepStart, not at clock-in.
         // Veg is the early picking job at the Ambient site. A trained prep
         // worker can help there without committing to a new store before prep.
-        const beforePrep=i=>homes[i]>=4&&left[homes[i]+2]>1e-6&&t<prepStart&&
+        const beforePrep=i=>homes[i]>=4&&left[homes[i]+2]>1e-6&&
+            (roster[i].ruleBudeLeader?roster[i].ruleAlanVeg&&t<1320:t<prepStart)&&
             !(preferNoVegReturn&&leftVegForPrinting.has(i));
         // An automatically assigned Ambient/Chiller supervisor may also
         // help Veg until they leave for printing, then start their other job.
         const beforePrintingVeg=i=>earlyPrinter(i)&&roster[i].homeIndex<0&&
             (homes[i]===1||homes[i]===2)&&t<printing.start;
-        const earlyHelp=i=>beforePrep(i)||beforePrintingVeg(i);
+        const earlyHelp=i=>beforePrep(i)||beforePrintingVeg(i)||(roster[i].ruleAlanVeg&&t<1320&&left[3]>1e-6);
         const activeLock=i=>earlyHelp(i)?-1:released(i)?nextJob(i):roster[i].lockIndex;
         const allowedStore=(i,j)=>{
             if(explicitStandby(i))return false;
@@ -6857,7 +6908,8 @@ const rotaPlanner = (() => {
             // In continuity-first trials, do not send the printer back into Veg
             // after prep unless explicitly requested. Fallback trials can
             // return them if this is necessary to complete the shift.
-            if(j===3&&preferNoVegReturn&&leftVegForPrinting.has(i)&&homes[i]>=4&&released(i)&&nextJob(i)<0)return false;
+            if(j===3&&roster[i].ruleBudeLeader&&roster[i].ruleAlanVeg&&released(i))return false;
+            if(j===3&&leftVegForPrinting.has(i)&&homes[i]>=4&&released(i)&&nextJob(i)<0&&preferNoVegReturn)return false;
             const h=currentHome(i);
             // Uncommitted prep staff can join any trained operational job, but
             // never another prep job. Once assigned, normal site rules apply.
@@ -6980,7 +7032,7 @@ const rotaPlanner = (() => {
         const timeline=jobs.map((j,i)=>({j,t:plan.finish[i],active:cfg.remaining[i]>0})).concat((plan.duties||[]).map(d=>({j:d.job,t:d.end,active:true}))).filter(e=>e.active&&Number.isFinite(e.t)).sort((a,b)=>a.t-b.t).map(e=>'<div class="rota-move"><span>'+fmt(e.t)+'</span><span>'+esc(e.j)+' complete</span></div>').join("");
         const fallback=cfg.roster.filter(p=>pickJobs.some((j,i)=>p.skill[i]&&!cfg.personal.some(x=>normal(x.name)===normal(p.name)&&x.building===j&&x.rate>0))).map(p=>p.name||p.raw);
         const resultHtml='<div class="stat" style="background:'+(done?"#e8f5e9":"#ffebee")+'"><div>Projected shift finish</div><strong style="font-size:1.6em">'+(done?fmt(plan.completion):"Incomplete plan")+'</strong><div>'+esc(summary)+'</div><div class="small">'+esc(cfg.date)+' · '+cfg.roster.length+' available staff · '+cfg.routes+' total routes</div></div>'+
-            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Freezer, Ambient and Chiller picking share the main picking start (normally 22:15). The planner prioritises trained pickers ready in all three stores. Staff remain in their allocated operational store, including after breaks, except for the permitted transfers below. Ambient loading waits for all Ambient picking to finish and the first Freezer van to be ready. Trained Freezer staff may join Ambient loading after both Freezer picking and loading are complete. Chiller and Veg staff may join Ambient picking or loading when their own picking is complete. BTO and Bude Link use manual durations, one person each. The planner prefers keeping Veg pickers together until Veg is complete and allocating BTO/Bude Link to other trained staff wherever feasible. Trained prep staff may help Veg beforehand when a transfer is unavoidable. A supervisor who leaves Veg for route printing is preferably allocated elsewhere after printing, including BTO or Bude Link, rather than returning to Veg. Afterwards they automatically join suitable trained work unless a follow-on job or standby is selected. Automatic transfers respect confirmed skills and store restrictions. Route printing and pre-loading computer work are assigned by supervisor rank (Symon, Alan, Roan, Michael), with their time removed from other jobs. No transfer time is included. Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. All available trained staff can join Ambient loading once every other job is complete. Ambient loading remains one crew, and forecast speed is capped at seven loaders regardless of the final crew size. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned Freezer loading assumes the required Freezer stock is ready when loading starts. ':'')+'</p>'+
+            '<p class="small">'+esc(cfg.description)+' Loading rates: '+cfg.loaderRates.map(v=>v.toFixed(2)).join(" / ")+' vans per loader-hour (Freezer / Ambient). '+(cfg.remaining[3]>0?'Veg '+cfg.vegRate.toFixed(1)+' kg per staff-hour. ':'')+(fallback.length?'Store averages used where personal records are missing for '+esc(fallback.join(", "))+'. ':'')+'Freezer, Ambient and Chiller picking share the main picking start (normally 22:15). The planner prioritises trained pickers ready in all three stores. Staff remain in their allocated operational store, including after breaks, except for the permitted transfers below. Ambient loading waits for all Ambient picking to finish and the first Freezer van to be ready. Trained Freezer staff may join Ambient loading after both Freezer picking and loading are complete. Chiller and Veg staff may join Ambient picking or loading when their own picking is complete. BTO and Bude Link use manual durations, one person each. Standing rules: Mike stays on Veg until complete; Symon covers route printing, computer work and Bude Link, or Alan takes over if Symon is unavailable (helping Veg until 22:00). BTO staff move only to Ambient picking or loading after BTO, subject to confirmed skills. The planner prefers keeping Veg pickers together until Veg is complete and allocating BTO/Bude Link to other trained staff wherever feasible. Trained prep staff may help Veg beforehand when a transfer is unavoidable. A supervisor who leaves Veg for route printing is preferably allocated elsewhere after printing, including BTO or Bude Link, rather than returning to Veg. Afterwards they automatically join suitable trained work unless a follow-on job or standby is selected. Automatic transfers respect confirmed skills and store restrictions. Route printing and pre-loading computer work are assigned by supervisor rank (Symon, Alan, Roan, Michael), with their time removed from other jobs. No transfer time is included. Minute-resolution estimate; best of 64 candidate schedules, not a guaranteed global optimum. All available trained staff can join Ambient loading once every other job is complete. Ambient loading remains one crew, and forecast speed is capped at seven loaders regardless of the final crew size. Loading assignments include waiting for the next van. '+(!cfg.afterPicking?'Planned Freezer loading assumes the required Freezer stock is ready when loading starts. ':'')+'</p>'+
             '<div class="rota-grid">'+cards+'</div><h3>Completion timeline</h3>'+ (timeline||'<p class="small">No jobs completed.</p>')+
             '<h3>Staff allocation and movements</h3><div class="rota-grid">'+rows+'</div>';
         $("rotaResult").innerHTML=resultHtml;
@@ -7019,7 +7071,7 @@ const rotaPlanner = (() => {
         root.innerHTML='<style>#rotaPlanner input[type=checkbox]{width:auto;margin:0 4px 0 0}#rotaPlanner label{display:block}#rotaPlanner .rota-skills{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}#rotaPlanner .rota-skills label,#rotaPlanner .rota-skills span{padding:5px 8px;border-radius:5px;font-size:.85em;display:flex;align-items:center;color:#172b40}#rotaPlanner #rotaAllocationSummary{margin:8px 0}#rotaPlanner .rota-person details{margin-top:8px}#rotaPlanner .rota-person summary{cursor:pointer}#rotaPlanner .rota-person-title{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#rotaPlanner .rota-person-title label{margin-left:auto} .rota-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:8px}.rota-move{display:grid;grid-template-columns:105px 1fr;gap:6px;margin:4px 0;font-size:.88em}.rota-move span:last-child{padding:2px 5px;border-radius:4px;color:#172b40;background:#eee}.rota-person{min-width:0}#rotaPlanner button{max-width:100%}#rotaStatus{white-space:pre-wrap}</style>'+
             '<h3>1. Weekly rota</h3><label>Import your .ods night rota<input type="file" accept=".ods,application/vnd.oasis.opendocument.spreadsheet" id="rotaFile"></label>'+
             '<label>Night to plan<select id="rotaDay"><option value="">Manual staffing</option></select></label>'+
-            '<p class="small">Rota names are matched to existing staff records when unambiguous; review suggested matches. Managers and team leaders are reserved unless you enable them. Historical picking records preselect known skills. Enable the supervisors who are working this shift: Symon, Alan, Roan and Michael are considered in that order for route printing and computer work. Select a job for each person or leave them on Auto allocate. Assign one person each to BTO and Bude Link if required. Early starters reserved for these jobs can pick Veg until the planned prep start if their Veg skill is confirmed. Veg, Chiller, BTO and Bude Link staff automatically help with suitable outstanding work after finishing; confirm their skills or select a specific follow-on job or standby.</p>'+
+            '<p class="small">Rota names are matched to existing staff records when unambiguous; review suggested matches. Other managers and team leaders are reserved unless you enable them. Historical picking records preselect known skills. Standing rules: Mike stays on Veg until complete. Symon covers printing, computer work and Bude Link; if unavailable, Alan covers those jobs and picks Veg until 22:00. After BTO, staff move to Ambient picking or loading. Named supervisors are enabled by default when scheduled; untick anyone absent. Roan or Michael can cover essential supervisor duties if both Symon and Alan are unavailable. Select a job for each person or leave them on Auto allocate. Assign one person each to BTO and Bude Link if required. Early starters reserved for prep jobs can help Veg beforehand when their standing rules and confirmed skills allow. Veg, Chiller, BTO and Bude Link staff automatically help with suitable outstanding work after finishing; confirm their skills or select a specific follow-on job or standby.</p>'+
             '<h3>2. Workload and shift</h3><button type="button" id="rotaCopy">Copy settings from Shift Forecast</button>'+
             '<div class="rota-grid">'+input("rotaDate","Shift date","date")+input("rotaStart","Main picking start","time","22:15")+input("rotaTarget","Target finish","time","06:00")+input("rotaLoading","Earliest planned loading start","time","23:45")+input("rotaBreak","Break starts","time","03:00")+input("rotaBreakEnd","Break ends","time","03:45")+
             input("rotaRoutes","Total routes","number","","min=1 max=1000")+input("rotaUnits","Average units per route (main picking stores)","number","","min=1 step=any")+input("rotaVeg","Expected veg weight (kg)","number","0","min=0 step=any")+
