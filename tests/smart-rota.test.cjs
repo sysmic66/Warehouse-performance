@@ -573,3 +573,54 @@ test('ongoing shift can skip completed prep in one store but still prepare the o
   assert.equal(segment(plan,2,'Ambient loading').start,1430);
   checkInvariants(config,plan);
 });
+
+test('manual starting picker counts choose exactly three Freezer and four Ambient pickers',()=>{
+  const roster=[
+    ...Array.from({length:9},()=>worker(-1,[0,1,4,5])),
+    worker(2,[5])
+  ];
+  const config=cfg(roster,[360,480,60,0,30,30,0,0],{startingCounts:[3,4],storePrep:[10,10]});
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.ok(plan.matchesStartingCounts);
+  assert.equal(plan.initialPicking[0],3);
+  assert.equal(plan.initialPicking[1],4);
+  for(const [j,n] of [[0,3],[1,4]])assert.equal(plan.segments.filter(ss=>ss.some(s=>s.job===labels[j]&&s.start<=1335&&s.end>1335)).length,n);
+  checkInvariants(config,plan);
+});
+
+test('starting counts are not permanent caps: later arrivals and BTO transfers can join Ambient',()=>{
+  const roster=[
+    worker(0,[4,5]),worker(0,[4,5]),worker(1,[5]),worker(1,[5]),
+    worker(6,[1,5]),worker(1,[5],{from:1380}),
+    worker(-1,[1,5])
+  ];
+  const config=withStandingRules(cfg(roster,[180,500,0,0,30,30,60,0],{startingCounts:[2,2]}));
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.ok(plan.matchesStartingCounts);
+  assert.equal(plan.initialPicking[0],2);
+  assert.equal(plan.initialPicking[1],2);
+  assert.equal(segment(plan,4,'Ambient').start,plan.finish[6]);
+  assert.equal(segment(plan,5,'Ambient').start,1380);
+  assert.ok(plan.segments.filter(ss=>ss.some(s=>s.job==='Ambient'&&s.start<=1380&&s.end>1380)).length>=4);
+  checkInvariants(config,plan);
+});
+
+test('an impossible combination of starting counts is flagged rather than silently reduced',()=>{
+  const roster=Array.from({length:5},()=>worker(-1,[0,1,4,5]));
+  const config=cfg(roster,[90,100,0,0,10,10,0,0],{startingCounts:[4,4]});
+  const plan=best(config);
+  assert.equal(plan.matchesStartingCounts,false);
+});
+
+test('one store can use a selected count while the other is automatically allocated',()=>{
+  const roster=Array.from({length:6},()=>worker(-1,[0,1,4,5]));
+  const config=cfg(roster,[180,180,0,0,10,10,0,0],{startingCounts:[2,null]});
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.ok(plan.matchesStartingCounts);
+  assert.equal(plan.initialPicking[0],2);
+  assert.ok(plan.initialPicking[1]>=1);
+  checkInvariants(config,plan);
+});
