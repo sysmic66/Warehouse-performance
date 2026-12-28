@@ -533,3 +533,43 @@ test('standing rules do not invent Ambient skills for the BTO worker',()=>{
   assert.ok(!segment(plan,0,'Freezer')&&!segment(plan,0,'Ambient')&&!segment(plan,0,'Ambient loading'));
   checkInvariants(config,plan);
 });
+
+test('both stores complete ten working minutes of prep between picking and loading',()=>{
+  const roster=[worker(0,[4,5]),worker(0,[4,5]),worker(1,[5]),worker(1,[5])];
+  const config=cfg(roster,[120,90,0,0,20,20,0,0],{storePrep:[10,10]});
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  for(const [k,name,workerIndex] of [[0,'Freezer',0],[1,'Ambient',2]]){
+    const prep=segment(plan,workerIndex,name+' prep');
+    assert.equal(prep.start,plan.finish[k]);
+    assert.equal(prep.end-prep.start,10);
+    assert.equal(plan.prepFinish[k],prep.end);
+    assert.ok(segment(plan,workerIndex,name+' loading').start>=prep.end);
+  }
+  assert.ok(segment(plan,2,'Ambient loading').start>=segment(plan,0,'Freezer loading').start+1);
+  checkInvariants(config,plan);
+});
+
+test('prep pauses for the break and planned loading cannot start before picking and prep finish',()=>{
+  const config=cfg([worker(0,[4,5]),worker(0,[4,5]),worker(1,[5]),worker(1,[5])],
+    [30,20,0,0,10,10,0,0],{storePrep:[10,10],afterPicking:false,loading:1335,brk:1355,brkEnd:1365});
+  const plan=best(config);
+  assert.equal(plan.finish[0],1350);
+  assert.equal(plan.prepFinish[0],1370);
+  assert.equal(segment(plan,0,'Freezer loading').start,1370);
+  const segments=plan.segments[0].filter(s=>s.job==='Freezer prep');
+  assert.equal(segments.reduce((n,s)=>n+s.end-s.start,0),10);
+  assert.ok(segments.every(s=>s.end<=1355||s.start>=1365));
+  checkInvariants(config,plan);
+});
+
+test('ongoing shift can skip completed prep in one store but still prepare the other',()=>{
+  const config=cfg([worker(4,[5]),worker(4,[5]),worker(5,[]),worker(5,[])],
+    [0,0,0,0,20,30,0,0],{now:1420,storePrep:[0,10]});
+  const plan=best(config);
+  assert.equal(plan.prepFinish[0],null);
+  assert.equal(segment(plan,0,'Freezer loading').start,1420);
+  assert.equal(plan.prepFinish[1],1430);
+  assert.equal(segment(plan,2,'Ambient loading').start,1430);
+  checkInvariants(config,plan);
+});
