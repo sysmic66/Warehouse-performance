@@ -6658,6 +6658,18 @@ const rotaPlanner = (() => {
         if(!roster.length)throw Error("No available operational staff selected.");
         const standing=applyStandingRules({roster,remaining,now});
         roster=standing.roster;
+        const startingCounts=(now===null||now<=start)?[
+            num("rotaStartPickF",1,100,true,true),num("rotaStartPickA",1,100,true,true)
+        ]:[null,null];
+        const plannedStart=Math.max(start,1335);
+        const effectiveStart=plannedStart>=brk&&plannedStart<brkEnd?brkEnd:plannedStart;
+        for(let j=0;j<2;j++)if(startingCounts[j]!==null){
+            if(remaining[j]<=1e-6)throw Error("No "+jobs[j]+" picking work to allocate starting pickers to.");
+            const candidates=roster.filter(p=>p.from<=effectiveStart&&p.until>effectiveStart&&p.skill[j]&&p.rates[j]>0);
+            if(candidates.length<startingCounts[j])throw Error("Not enough available, trained "+jobs[j]+" pickers for the requested "+startingCounts[j]+".");
+            const manuallyLocked=candidates.filter(p=>p.lockIndex===j).length;
+            if(manuallyLocked>startingCounts[j])throw Error("More staff have been manually assigned to "+jobs[j]+" picking than the requested starting count. Review the job selections.");
+        }
         const identity=roster.map(p=>normal(p.name||p.raw));
         if(new Set(identity).size!==identity.length)throw Error("Two available staff rows refer to the same person. Remove or correct the duplicate.");
         for(let j=0;j<jobs.length;j++)if(remaining[j]>0&&roster.filter(p=>p.skill[j]&&p.rates[j]>0).length<(isLoading(j)?min[j-4]:1))throw Error("Not enough confirmed trained staff for "+jobs[j]+". Select a starting job or confirm skills.");
@@ -6667,7 +6679,7 @@ const rotaPlanner = (() => {
         // some vans or the manager explicitly confirms prep is complete.
         const storePrep=[frozen,ambient].map((n,k)=>n>0&&!(now!==null&&remaining[k]<=1e-6&&
             (n<routes||$(k===0?"rotaFreezerPrepDone":"rotaAmbientPrepDone").checked))?10:0);
-        return {date,start,target,now,loading,brk,brkEnd,prepStart,remaining,min,max,roster,standingRules:true,standingLeader:standing.leader,supervision:{officeRequired},storePrep,afterPicking:value("rotaMode")==="afterPicking",description:estimated?estimated.description+" Estimated "+Math.round(estimated.mainUnits)+" main picking units per route"+(estimated.overall!==null?" ("+Math.round(estimated.overall)+" overall units per route from "+estimated.overallCount+" shifts with totals)":"")+".":"Manual main-store units per route. "+hist.splitDescription,avg,vegRate:vegSummary.kgRate,loaderRates,personal,split:hist.siteShares,routes,units,veg};
+        return {date,start,target,now,loading,brk,brkEnd,prepStart,remaining,min,max,roster,standingRules:true,standingLeader:standing.leader,supervision:{officeRequired},storePrep,startingCounts,afterPicking:value("rotaMode")==="afterPicking",description:estimated?estimated.description+" Estimated "+Math.round(estimated.mainUnits)+" main picking units per route"+(estimated.overall!==null?" ("+Math.round(estimated.overall)+" overall units per route from "+estimated.overallCount+" shifts with totals)":"")+".":"Manual main-store units per route. "+hist.splitDescription,avg,vegRate:vegSummary.kgRate,loaderRates,personal,split:hist.siteShares,routes,units,veg};
     }
     // Highest available supervisor first. Match the roster's full or short name.
     const supervisorRank=p=>{
@@ -6792,6 +6804,8 @@ const rotaPlanner = (() => {
         const plannedPickStart=Math.max(start,printEnd,now??start);
         const pickStartTime=plannedPickStart>=brk&&plannedPickStart<brkEnd?brkEnd:plannedPickStart;
         const startingPreference=now===null||now<=start;
+        const startingCounts=startingPreference?(cfg.startingCounts||[null,null]):[null,null];
+        const requested=j=>j>=0&&j<2&&Number.isInteger(startingCounts[j])?startingCounts[j]:null;
         const canStartPicking=(i,j)=>j>=0&&j<3&&left[j]>1e-6&&canWork(i,j)&&
             roster[i].from<=pickStartTime&&roster[i].until>pickStartTime&&
             (roster[i].lockIndex<0||roster[i].lockIndex===j)&&
@@ -6799,7 +6813,7 @@ const rotaPlanner = (() => {
         // Try reservations which protect the simultaneous picking start before
         // reserving prep/load crews, as well as specialist-first alternatives.
         const protectPickingStart=startingPreference&&Math.floor(seed/4)%2===0;
-        const needed=jobs.map((_,j)=>({j,n:left[j]>1e-6?(j===5?ambientReserve:j===4?min[0]:1):0})).filter(x=>x.n>0);
+        const needed=jobs.map((_,j)=>({j,n:left[j]>1e-6?(requested(j)??(j===5?ambientReserve:j===4?min[0]:1)):0})).filter(x=>x.n>0);
         needed.sort((a,b)=>{
             const eligible=x=>roster.filter((p,i)=>canWork(i,x.j)&&(homes[i]<0||homes[i]===jobStore[x.j])).length/x.n;
             const priority=x=>protectPickingStart&&x.j<3?2:x.j>=6?1:0;
@@ -6808,7 +6822,7 @@ const rotaPlanner = (() => {
         for(const {j,n} of needed){
             const h=jobStore[j];
             const eligibleCandidates=roster.map((_,i)=>i).filter(i=>homes[i]<0&&homeOptions[i].includes(h)&&canWork(i,j));
-            const coverAtStart=protectPickingStart&&j<3&&(
+            const coverAtStart=(protectPickingStart||requested(j)!==null)&&j<3&&(
                 eligibleCandidates.some(i=>canStartPicking(i,j))||roster.some((_,i)=>homes[i]===h&&canStartPicking(i,j)));
             let covered=roster.filter((p,i)=>homes[i]===h&&canWork(i,j)&&(!coverAtStart||canStartPicking(i,j))).length;
             const candidates=eligibleCandidates.filter(i=>!coverAtStart||canStartPicking(i,j)).sort((a,b)=>{
@@ -6858,12 +6872,18 @@ const rotaPlanner = (() => {
                 }
                 return demand[h]/(capacity[h]+1)*efficiency*preference;
             };
-            const h=homeOptions[i].filter(h=>h<4||capacity[h]<1).sort((a,b)=>score(b)-score(a))[0];
+            const options=homeOptions[i].filter(h=>h<4||capacity[h]<1);
+            // Avoid assigning spare on-time pickers to a store whose requested
+            // starting crew is already covered, unless another duty there
+            // is their only feasible option.
+            const preferred=options.filter(h=>requested(h)===null||pickingCapacity[h]<requested(h)||!picksAtStart(i,h));
+            const h=(preferred.length?preferred:options).sort((a,b)=>score(b)-score(a))[0];
             if(h===undefined)continue;
             homes[i]=h;capacity[h]++;if(picksAtStart(i,h))pickingCapacity[h]++;
         }
         let frozenDone=0,ambientDone=0,initialPicking=null,earlyVegIdle=0;
         const firstPicking=pickJobs.map(()=>Infinity);
+        const heldBack=[new Set(),new Set()];
         const pickedVeg=new Set(),vegInterrupted=new Set(),leftVegForPrinting=new Set(),vegReturns=new Set();
         const initialQueue=total[5]-total[4];
         const prepLeft=(cfg.storePrep||[0,0]).slice();
@@ -6933,7 +6953,9 @@ const rotaPlanner = (() => {
         function allocate(active,eligible){
             const out=roster.map(()=>-1);
             const count=jobs.map(()=>0), capacity=jobs.map(()=>0);
-            const valid=(i,j)=>active[i]&&eligible[j]&&allowedStore(i,j)&&roster[i].skill[j]&&rate(i,j)>0&&out[i]===-1&&(activeLock(i)==null||activeLock(i)<0||left[activeLock(i)]<=1e-6||activeLock(i)===j);
+            const baseValid=(i,j)=>active[i]&&eligible[j]&&allowedStore(i,j)&&roster[i].skill[j]&&rate(i,j)>0&&out[i]===-1&&(activeLock(i)==null||activeLock(i)<0||left[activeLock(i)]<=1e-6||activeLock(i)===j);
+            const valid=(i,j)=>baseValid(i,j)&&(requested(j)===null||
+                (t!==pickStartTime&&!heldBack[j].has(i))||count[j]<requested(j));
             const assign=(i,j)=>{out[i]=j;count[j]++;capacity[j]+=rate(i,j);};
             // Honour locks while their task is outstanding, except for
             // trained Veg help before a reserved prep job's start time.
@@ -6954,7 +6976,8 @@ const rotaPlanner = (() => {
             // Prioritise the largest outstanding labour bottleneck; available staff with
             // specialist skills are considered before flexible workers.
             const available=roster.map((_,i)=>i).filter(i=>active[i]&&out[i]===-1)
-                .sort((a,b)=>roster[a].skill.filter(Boolean).length-roster[b].skill.filter(Boolean).length || personBias[b][0]-personBias[a][0]);
+                .sort((a,b)=>Number(heldBack.some(set=>set.has(a)))-Number(heldBack.some(set=>set.has(b)))||
+                    roster[a].skill.filter(Boolean).length-roster[b].skill.filter(Boolean).length || personBias[b][0]-personBias[a][0]);
             for(const i of available){
                 let best=-1,score=-1;
                 for(let j=0;j<jobs.length;j++){
@@ -6971,6 +6994,13 @@ const rotaPlanner = (() => {
             out.forEach((j,i)=>{
                 if(j>=0&&homes[i]>=4&&released(i)&&nextJob(i)<0&&followHome[i]<0)followHome[i]=jobStore[j];
             });
+            // Spare workers who were already available but intentionally not
+            // selected at the start remain loading reserves. They can replace
+            // unavailable pickers; genuine later arrivals/transfers are free
+            // to join without the starting count becoming a permanent cap.
+            if(t===pickStartTime)for(let j=0;j<2;j++)if(requested(j)!==null){
+                for(let i=0;i<roster.length;i++)if(out[i]<0&&baseValid(i,j))heldBack[j].add(i);
+            }
             return out;
         }
         for(;t<end&&ticks++<1500;t++){
@@ -7050,14 +7080,15 @@ const rotaPlanner = (() => {
         // if all candidates are late, finish speed remains the priority.
         const latePicking=startingPreference?firstPicking.filter((f,j)=>total[j]>1e-6&&f>pickStartTime).length:0;
         const pickingDelay=startingPreference?firstPicking.reduce((n,f,j)=>n+(total[j]>1e-6?Math.max(0,Math.min(f,end)-pickStartTime):0),0):0;
-        const score=done?(completion<=target?completion+1500*latePicking+pickingDelay*.1+1000*(vegInterrupted.size+vegReturns.size)+preferencePenalty+moves*.002+earlyVegIdle*.01:
-            20000+completion+pickingDelay*.1+preferencePenalty+(vegInterrupted.size+vegReturns.size)*.1+moves*.002):100000+incomplete*1000+moves*.002;
-        return {left,finish,completion,segments,moves,homes,initialPicking,firstPicking,firstLoad,duties,prepFinish,vegInterruptions:vegInterrupted.size,vegReturns:vegReturns.size,score,seed};
+        const matchesStartingCounts=startingCounts.every((n,j)=>n===null||n===undefined||(initialPicking?.[j]??0)===n);
+        const score=(matchesStartingCounts?0:1000000)+(done?(completion<=target?completion+1500*latePicking+pickingDelay*.1+1000*(vegInterrupted.size+vegReturns.size)+preferencePenalty+moves*.002+earlyVegIdle*.01:
+            20000+completion+pickingDelay*.1+preferencePenalty+(vegInterrupted.size+vegReturns.size)*.1+moves*.002):100000+incomplete*1000+moves*.002);
+        return {left,finish,completion,segments,moves,homes,initialPicking,firstPicking,firstLoad,duties,prepFinish,matchesStartingCounts,vegInterruptions:vegInterrupted.size,vegReturns:vegReturns.size,score,seed};
     }
     function display(cfg,plan){
         const done=Number.isFinite(plan.completion);
         const summary=done?(plan.completion<=cfg.target ? (cfg.target-plan.completion)+" minutes before target" : (plan.completion-cfg.target)+" minutes after target"):"Not all work can finish within the entered staff availability.";
-        const cards=jobs.map((j,i)=>'<div class="stat" style="background:'+colours[i]+'"><div>'+esc(j)+'</div><strong>'+(cfg.remaining[i]>0?fmt(plan.finish[i]):"Not required")+'</strong><div class="small">'+Math.round(cfg.remaining[i]).toLocaleString("en-GB")+' '+jobUnit(i)+(plan.left[i]>.0001?' · '+Math.ceil(plan.left[i])+' remaining':'')+'</div>'+(i<3&&cfg.remaining[i]>0?'<div class="small">Starts: '+fmt(plan.firstPicking[i])+'</div>':'')+'</div>').join("");
+        const cards=jobs.map((j,i)=>'<div class="stat" style="background:'+colours[i]+'"><div>'+esc(j)+'</div><strong>'+(cfg.remaining[i]>0?fmt(plan.finish[i]):"Not required")+'</strong><div class="small">'+Math.round(cfg.remaining[i]).toLocaleString("en-GB")+' '+jobUnit(i)+(plan.left[i]>.0001?' · '+Math.ceil(plan.left[i])+' remaining':'')+'</div>'+(i<3&&cfg.remaining[i]>0?'<div class="small">Starts: '+fmt(plan.firstPicking[i])+(plan.initialPicking?' · '+plan.initialPicking[i]+' at main start':'')+'</div>':'')+'</div>').join("");
         const rows=cfg.roster.map((p,i)=>'<div class="stat"><strong>'+esc(p.name||p.raw)+'</strong><div class="small">'+esc(p.name&&p.name!==p.raw?p.raw:"")+' · '+esc(plan.homes[i]>=0?(plan.homes[i]>=4?"Reserved job: ":"Starting store: ")+stores[plan.homes[i]]:"Unallocated")+' · '+fmt(p.from)+'–'+fmt(p.until)+'</div>'+ (plan.segments[i].length?plan.segments[i].map(s=>'<div class="rota-move"><span>'+fmt(s.start)+'–'+fmt(s.end)+'</span><span style="background:'+(colours[jobs.indexOf(s.job)]||(s.job==="Freezer prep"?colours[0]:s.job==="Ambient prep"?colours[1]:"#eee"))+'">'+esc(s.job)+'</span></div>').join(""):'<p class="small">No work allocated in this planning period.</p>')+'</div>').join("");
         const timeline=jobs.map((j,i)=>({j,t:plan.finish[i],active:cfg.remaining[i]>0})).concat((plan.duties||[]).map(d=>({j:d.job,t:d.end,active:true})),(plan.prepFinish||[]).map((t,k)=>({j:k===0?"Freezer prep":"Ambient prep",t,active:t!==null}))).filter(e=>e.active&&Number.isFinite(e.t)).sort((a,b)=>a.t-b.t).map(e=>'<div class="rota-move"><span>'+fmt(e.t)+'</span><span>'+esc(e.j)+' complete</span></div>').join("");
         const fallback=cfg.roster.filter(p=>pickJobs.some((j,i)=>p.skill[i]&&!cfg.personal.some(x=>normal(x.name)===normal(p.name)&&x.building===j&&x.rate>0))).map(p=>p.name||p.raw);
@@ -7082,6 +7113,7 @@ const rotaPlanner = (() => {
             }
             // Discard an in-flight result if the signed-in session or any input changed.
             if(token!==calculationToken||!currentUser)return;
+            if(!best.matchesStartingCounts)throw Error("No tested plan meets the requested starting picker counts. Check skills, availability and manual job selections, or leave a count blank for Auto.");
             display(cfg,simulate(cfg,best.seed,true));
             status(Number.isFinite(best.completion)?"Recommended plan calculated. Change availability, locks or remaining work and recalculate as needed.":"Best available plan is incomplete under the store allocation and loading transfer rules. Review allocations, skills, crew minimums and staff finish times. Change a store manually only if practical.");
         }catch(err){if(token===calculationToken)status(err.message||"Could not calculate the plan.");}
@@ -7101,10 +7133,12 @@ const rotaPlanner = (() => {
         root.innerHTML='<style>#rotaPlanner input[type=checkbox]{width:auto;margin:0 4px 0 0}#rotaPlanner label{display:block}#rotaPlanner .rota-skills{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}#rotaPlanner .rota-skills label,#rotaPlanner .rota-skills span{padding:5px 8px;border-radius:5px;font-size:.85em;display:flex;align-items:center;color:#172b40}#rotaPlanner #rotaAllocationSummary{margin:8px 0}#rotaPlanner .rota-person details{margin-top:8px}#rotaPlanner .rota-person summary{cursor:pointer}#rotaPlanner .rota-person-title{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#rotaPlanner .rota-person-title label{margin-left:auto} .rota-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:8px}.rota-move{display:grid;grid-template-columns:105px 1fr;gap:6px;margin:4px 0;font-size:.88em}.rota-move span:last-child{padding:2px 5px;border-radius:4px;color:#172b40;background:#eee}.rota-person{min-width:0}#rotaPlanner button{max-width:100%}#rotaStatus{white-space:pre-wrap}</style>'+
             '<h3>1. Weekly rota</h3><label>Import your .ods night rota<input type="file" accept=".ods,application/vnd.oasis.opendocument.spreadsheet" id="rotaFile"></label>'+
             '<label>Night to plan<select id="rotaDay"><option value="">Manual staffing</option></select></label>'+
-            '<p class="small">Rota names are matched to existing staff records when unambiguous; review suggested matches. Other managers and team leaders are reserved unless you enable them. Historical picking records preselect known skills. Standing rules: Mike stays on Veg until complete. Symon covers printing, computer work and Bude Link; if unavailable, Alan covers those jobs and picks Veg until 22:00. After BTO, staff move to Ambient picking or loading. Named supervisors are enabled by default when scheduled; untick anyone absent. Roan or Michael can cover essential supervisor duties if both Symon and Alan are unavailable. Select a job for each person or leave them on Auto allocate. Assign one person each to BTO and Bude Link if required. Early starters reserved for prep jobs can help Veg beforehand when their standing rules and confirmed skills allow. Veg, Chiller, BTO and Bude Link staff automatically help with suitable outstanding work after finishing; confirm their skills or select a specific follow-on job or standby.</p>'+
+            '<p class="small">Rota names are matched to existing staff records when unambiguous; review suggested matches. Other managers and team leaders are reserved unless you enable them. Historical picking records preselect known skills. Standing rules: Mike stays on Veg until complete. Symon covers printing, computer work and Bude Link; if unavailable, Alan covers those jobs and picks Veg until 22:00. After BTO, staff move to Ambient picking or loading. Named supervisors are enabled by default when scheduled; untick anyone absent. Roan or Michael can cover essential supervisor duties if both Symon and Alan are unavailable. Select a job for each person or leave them on Auto allocate. Optional starting picker counts control the initial Freezer and Ambient crews only; later arrivals and transfers can still help. Counts are ignored when recalculating after the main picking start. Assign one person each to BTO and Bude Link if required. Early starters reserved for prep jobs can help Veg beforehand when their standing rules and confirmed skills allow. Veg, Chiller, BTO and Bude Link staff automatically help with suitable outstanding work after finishing; confirm their skills or select a specific follow-on job or standby.</p>'+
             '<h3>2. Workload and shift</h3><button type="button" id="rotaCopy">Copy settings from Shift Forecast</button>'+
             '<div class="rota-grid">'+input("rotaDate","Shift date","date")+input("rotaStart","Main picking start","time","22:15")+input("rotaTarget","Target finish","time","06:00")+input("rotaLoading","Earliest planned loading start","time","23:45")+input("rotaBreak","Break starts","time","03:00")+input("rotaBreakEnd","Break ends","time","03:45")+
             input("rotaRoutes","Total routes","number","","min=1 max=1000")+input("rotaUnits","Average units per route (main picking stores)","number","","min=1 step=any")+input("rotaVeg","Expected veg weight (kg)","number","0","min=0 step=any")+
+            input("rotaStartPickF","Freezer starting pickers (blank = Auto)","number","","min=1 max=100 step=1 placeholder=Auto")+
+            input("rotaStartPickA","Ambient starting pickers (blank = Auto)","number","","min=1 max=100 step=1 placeholder=Auto")+
             input("rotaPrepStart","BTO &amp; Bude Link start","time","22:00")+input("rotaBtoMinutes","BTO duration (minutes, 0 if not needed)","number","90","min=0 max=1440 step=1")+input("rotaBudeMinutes","Bude Link duration (minutes, 0 if not needed)","number","90","min=0 max=1440 step=1")+
             '<label>Freezer loading start method<select id="rotaMode"><option value="afterPicking">After Freezer picking and prep</option><option value="planned">At planned time or after prep, whichever is later</option></select></label>'+
             input("rotaMinF","Min Freezer loaders","number","4","min=1 max=8")+input("rotaMaxF","Max Freezer loaders","number","8","min=1 max=8")+input("rotaMinA","Min Ambient loaders","number","4","min=1 max=8")+input("rotaMaxA","Max Ambient loaders while other jobs remain","number","7","min=1 max=8")+'</div>'+
