@@ -19,9 +19,9 @@ const context = vm.createContext({
 });
 vm.runInContext(plannerSource.replace(
   'return {open,reset,refreshWorkload};',
-  'globalThis.testPlanner={simulate,renderPeople,followOnJobs,setAssignment,setPeople:(p,pr)=>{people=p;profiles=pr;}};'
+  'globalThis.testPlanner={simulate,applyStandingRules,renderPeople,followOnJobs,setAssignment,setPeople:(p,pr)=>{people=p;profiles=pr;}};'
 ), context);
-const { simulate, renderPeople, setPeople } = context.testPlanner;
+const { simulate, applyStandingRules, renderPeople, setPeople } = context.testPlanner;
 
 const labels = ['Freezer','Ambient','Chiller','Veg','Freezer loading','Ambient loading','BTO','Bude Link'];
 const jobStore = [0,1,2,3,0,1,4,5];
@@ -465,5 +465,71 @@ test('all three picking stores follow a changed main start time after printing',
   const config=cfg(roster,[120,180,90,0,20,20,0,0],{start:1350,supervision:{officeRequired:true}});
   const plan=best(config);
   assert.ok(plan.firstPicking.every(t=>t===1350));
+  checkInvariants(config,plan);
+});
+
+function withStandingRules(config) {
+  const standing=applyStandingRules(config);
+  return {...config,roster:standing.roster,standingRules:true,standingLeader:standing.leader};
+}
+
+test('Symon is reserved for Bude Link and both computer duties when present; Mike remains in Veg',()=>{
+  const roster=[
+    worker(-1,[],{name:'Symon Curran',from:1200}),
+    worker(-1,[3,1,5,7],{name:'Alan Walker',from:1140}),
+    worker(-1,[1,5],{name:'Michael Sleep',raw:'Mike',from:1140}),
+    worker(-1,[6,1,5,0,4]),worker(1,[5]),worker(1,[5]),
+    worker(0,[4,5]),worker(0,[4,5]),worker(2,[5])
+  ];
+  const config=withStandingRules(cfg(roster,[180,600,90,700,20,20,100,90],{supervision:{officeRequired:true}}));
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.equal(segment(plan,0,'Route printing').start,1320);
+  assert.equal(segment(plan,0,'Bude Link').start,1335);
+  assert.ok(segment(plan,0,'Computer work'));
+  assert.ok(!segment(plan,1,'Bude Link'));
+  assert.equal(segment(plan,2,'Veg').start,1140);
+  assert.equal(plan.segments[2].filter(s=>s.job==='Veg').at(-1).end,plan.finish[3]);
+  assert.ok(!plan.segments[2].some(s=>labels.includes(s.job)&&s.job!=='Veg'&&s.start<plan.finish[3]));
+  assert.equal(segment(plan,3,'Ambient').start,plan.finish[6]);
+  assert.ok(!segment(plan,3,'Freezer'));
+  checkInvariants(config,plan);
+});
+
+test('when Symon is off, Alan picks Veg until 22:00 then prints, covers Bude Link and computer work',()=>{
+  const roster=[
+    worker(-1,[],{name:'Alan Walker',from:1140}),
+    worker(-1,[1,5],{raw:'Mike',from:1140}),
+    worker(-1,[6,1,5]),worker(1,[5]),worker(1,[5]),
+    worker(0,[4,5]),worker(0,[4,5]),worker(2,[5])
+  ];
+  const config=withStandingRules(cfg(roster,[180,700,90,700,20,20,100,90],{supervision:{officeRequired:true}}));
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.equal(segment(plan,0,'Veg').start,1140);
+  assert.equal(segment(plan,0,'Veg').end,1320);
+  assert.equal(segment(plan,0,'Route printing').end,1335);
+  assert.equal(segment(plan,0,'Bude Link').start,1335);
+  assert.ok(segment(plan,0,'Computer work'));
+  assert.ok(!plan.segments[0].some(s=>s.job==='Veg'&&s.start>=1320));
+  assert.equal(plan.segments[1].filter(s=>s.job==='Veg').at(-1).end,plan.finish[3]);
+  assert.equal(segment(plan,2,'Ambient').start,plan.finish[6]);
+  checkInvariants(config,plan);
+});
+
+test('BTO worker joins Ambient loading directly if Ambient picking is already complete',()=>{
+  const roster=[worker(6,[1,5,0,4],{next:'Freezer',nextIndex:0}),worker(1,[5]),worker(1,[5]),worker(0,[4,5]),worker(0,[4,5])];
+  const config=withStandingRules(cfg(roster,[120,10,0,0,20,100,50,0]));
+  const plan=best(config);
+  assert.ok(Number.isFinite(plan.completion));
+  assert.equal(segment(plan,0,'Ambient loading').start,plan.finish[6]);
+  assert.ok(!segment(plan,0,'Freezer'));
+  checkInvariants(config,plan);
+});
+
+test('standing rules do not invent Ambient skills for the BTO worker',()=>{
+  const config=withStandingRules(cfg([worker(6,[0,4]),worker(0,[4,5]),worker(0,[4,5]),worker(1,[5]),worker(1,[5])],[120,100,0,0,20,20,30,0]));
+  const plan=best(config);
+  assert.ok(!segment(plan,0,'Freezer')&&!segment(plan,0,'Ambient')&&!segment(plan,0,'Ambient loading'));
   checkInvariants(config,plan);
 });
