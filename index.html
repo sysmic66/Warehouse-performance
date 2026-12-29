@@ -1248,6 +1248,7 @@ function toggleAdminButtons() {
     renderLoading();
     renderRouteLoading();
     renderEntries();
+    attendance.updateAdminVisibility();
 }
 
 function updateAdminButtonsToggle() {
@@ -4582,6 +4583,7 @@ const attendance = (() => {
     const esc = escapeHTML;
     const col = () => db.collection("attendanceRecords");
     const allowed = () => currentUser && currentUser.uid === ADMIN_UID;
+    const canEdit = () => allowed() && adminUnlocked && adminButtonsVisible;
     const reasons = ["Sickness","Unauthorised absence","Family emergency","Other"];
     const calls = ["Yes","No","Partially","Not confirmed"];
     let records = [], editId = null, generation = 0, busy = false, loaded = false;
@@ -4643,7 +4645,7 @@ const attendance = (() => {
     function clearForm() {
         editId = null; $("attendanceForm").reset(); $("attendanceDates").replaceChildren();
         addDate(shiftDateString()); $("attendanceInclude").checked = true;
-        $("attendanceSave").textContent = "Save absence"; $("attendanceCancel").classList.add("hidden");
+        $("attendanceSave").textContent = "Save absence"; $("attendanceSave").classList.remove("hidden"); $("attendanceCancel").classList.add("hidden");
         refreshStaff();
     }
     function setBusy(value) {
@@ -4688,13 +4690,21 @@ const attendance = (() => {
             const card = document.createElement("div"); card.className = "admin-box"; card.style.marginBottom = "10px";
             card.innerHTML = '<strong>'+esc(people.get(r.staffId) || r.staffName)+'</strong> · '+esc(r.reason)+'<p class="small">'+esc(r.missedDates.map(formatRecordDate).join(", "))+'</p><p><strong>'+r.missedDates.length+' shift(s)</strong> · '+(r.returnDate?'Returned '+esc(formatRecordDate(r.returnDate)):'Ongoing / return not recorded')+'</p><p>Calling-in procedure: <strong>'+esc(r.callIn)+'</strong>'+ (r.callTime?' · '+esc(r.callTime):'')+'</p><p class="small">'+(r.includeBradford?'Included in Bradford score':'Excluded from Bradford score')+'</p>';
             if (r.notes) { const p = document.createElement("p"); p.textContent = r.notes; p.style.overflowWrap="anywhere"; card.append(p); }
-            const edit = document.createElement("button"); edit.type="button"; edit.className="edit-button"; edit.textContent="Edit / update absence"; edit.onclick=()=>editRecord(r);
-            const del = document.createElement("button"); del.type="button"; del.className="danger"; del.textContent="Delete absence"; del.onclick=()=>deleteRecord(r);
-            card.append(edit,del); $("attendanceHistory").append(card);
+            if (canEdit()) {
+                const edit = document.createElement("button"); edit.type="button"; edit.className="edit-button"; edit.textContent="Edit / update absence"; edit.onclick=()=>editRecord(r);
+                const del = document.createElement("button"); del.type="button"; del.className="danger"; del.textContent="Delete absence"; del.onclick=()=>deleteRecord(r);
+                card.append(edit,del);
+            }
+            $("attendanceHistory").append(card);
         }
     }
+    function updateAdminVisibility() {
+        if (!$("attendanceForm")) return;
+        $("attendanceSave").classList.toggle("hidden", Boolean(editId) && !canEdit());
+        render();
+    }
     function editRecord(r) {
-        if (busy || !loaded || !allowed()) return;
+        if (busy || !loaded || !canEdit()) return;
         editId = r.id; staffOptions($("attendanceStaff"),false,r.staffId);
         $("attendanceDates").replaceChildren(); r.missedDates.forEach(addDate);
         $("attendanceReturn").value = r.returnDate || "";
@@ -4703,12 +4713,12 @@ const attendance = (() => {
         $("attendanceCallTime").value = r.callTime || "";
         $("attendanceNotes").value = r.notes || "";
         $("attendanceInclude").checked = r.includeBradford === true;
-        $("attendanceSave").textContent = "Update absence"; $("attendanceCancel").classList.remove("hidden");
+        $("attendanceSave").textContent = "Update absence"; $("attendanceSave").classList.remove("hidden"); $("attendanceCancel").classList.remove("hidden");
         $("attendanceForm").scrollIntoView({behavior:"smooth"});
     }
     async function save(e) {
         e.preventDefault();
-        if (!allowed() || !STORAGE_ENABLED || !loaded || busy) return;
+        if (!allowed() || !STORAGE_ENABLED || !loaded || busy || (editId && !canEdit())) return;
         const staffId = $("attendanceStaff").value;
         const existing = records.find(r=>r.id===editId);
         const staffName = staffRecords.find(s=>s.id===staffId)?.name || (existing?.staffId===staffId?existing.staffName:"");
@@ -4730,7 +4740,7 @@ const attendance = (() => {
         finally { if(g===generation && allowed()) setBusy(false); }
     }
     async function deleteRecord(r) {
-        if (!allowed() || !loaded || busy || !STORAGE_ENABLED || !confirm("Delete this absence record?")) return;
+        if (!canEdit() || !loaded || busy || !STORAGE_ENABLED || !confirm("Delete this absence record?")) return;
         const g = generation; setBusy(true);
         try { await col().doc(r.id).delete(); if(g!==generation || !allowed()) return; clearForm(); busy=false; await load(); }
         catch (_) { if(g===generation && allowed()) status("Could not delete absence."); }
@@ -4755,7 +4765,7 @@ const attendance = (() => {
         $("attendanceRefresh").onclick=load;
         clearForm(); load();
     }
-    return {open,reset,updateAccess,refreshStaff};
+    return {open,reset,updateAccess,refreshStaff,updateAdminVisibility};
 })();
 
 // AUTHENTICATION LISTENER
