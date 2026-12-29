@@ -4577,7 +4577,7 @@ function lockAdmin() {
 /* Staff attendance: opt-in after manager-only Firestore rules have been verified.
    See ATTENDANCE-SETUP.md. Never enable this against permissive rules. */
 const attendance = (() => {
-    const STORAGE_ENABLED = false;
+    const STORAGE_ENABLED = true;
     const $ = id => document.getElementById(id);
     const esc = escapeHTML;
     const col = () => db.collection("attendanceRecords");
