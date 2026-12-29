@@ -350,6 +350,7 @@ Sign Out
     <button type="button" onclick="showAppTab('routes')">Route Performance</button>
     <button type="button" onclick="showAppTab('records')">Picking Records</button>
     <button type="button" onclick="showAppTab('admin')">Admin</button>
+    <button type="button" id="attendanceTab" class="hidden" onclick="showAppTab('attendance')">Staff Attendance</button>
     <button type="button" onclick="showAppTab('forecast')">Shift Forecast</button>
     <button type="button" onclick="showAppTab('rota')">Rota Planner</button>
     <button type="button" onclick="showAppTab('history')">Shift History</button>
@@ -551,6 +552,10 @@ Sign Out
 
 
 
+<div class="section hidden" id="attendanceSection">
+    <h2>Staff Attendance &amp; Bradford Factor</h2>
+    <div id="attendanceContent"></div>
+</div>
 <div class="section hidden" id="rotaPlannerSection">
     <h2>Smart Rota Planner</h2>
     <p class="small">Import your weekly night rota, confirm skills and availability, then find the fastest feasible shift plan. No historical records are changed.</p>
@@ -2439,6 +2444,7 @@ function startStaffListener() {
         staffNames = staffRecords.map(staff => staff.name);
         queueRender(renderPickerDropdown, renderStaff);
         if (currentAppTab === "rota") rotaPlanner.open();
+        if (currentAppTab === "attendance") attendance.refreshStaff();
     });
 }
 
@@ -4567,10 +4573,196 @@ function lockAdmin() {
     logoutUser();
 }
 
+
+/* Staff attendance: opt-in after manager-only Firestore rules have been verified.
+   See ATTENDANCE-SETUP.md. Never enable this against permissive rules. */
+const attendance = (() => {
+    const STORAGE_ENABLED = false;
+    const $ = id => document.getElementById(id);
+    const esc = escapeHTML;
+    const col = () => db.collection("attendanceRecords");
+    const allowed = () => currentUser && currentUser.uid === ADMIN_UID;
+    const reasons = ["Sickness","Unauthorised absence","Family emergency","Other"];
+    const calls = ["Yes","No","Partially","Not confirmed"];
+    let records = [], editId = null, generation = 0, busy = false, loaded = false;
+    const isoDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
+    function offsetDate(date, days) {
+        const d = new Date(date + "T00:00:00Z");
+        d.setUTCDate(d.getUTCDate() + days);
+        return d.toISOString().slice(0,10);
+    }
+    function score(rows, asOf) {
+        const from = offsetDate(asOf, -363);
+        const period = rows.filter(r => Array.isArray(r.missedDates) && r.missedDates.some(d => d >= from && d <= asOf));
+        const included = period.filter(r => r.includeBradford === true);
+        const days = included.reduce((sum, r) => sum + new Set(r.missedDates.filter(d => d >= from && d <= asOf)).size, 0);
+        return {from, episodes: included.length, days, factor: included.length ** 2 * days,
+            failures: period.filter(r => r.callIn === "No" || r.callIn === "Partially").length};
+    }
+    function status(message) { $("attendanceStatus").textContent = message; }
+    function reset() {
+        ++generation; records = []; editId = null; busy = false; loaded = false;
+        $("attendanceContent").innerHTML = "";
+        $("attendanceTab").classList.add("hidden");
+        $("attendanceSection").classList.add("hidden");
+    }
+    function updateAccess() {
+        $("attendanceTab").classList.toggle("hidden", !allowed());
+    }
+    function staffOptions(select, all, selected) {
+        const known = new Map(staffRecords.map(s => [s.id,s.name]));
+        if (all || editId) for (const r of records) if (!known.has(r.staffId)) known.set(r.staffId,(r.staffName || "Former staff") + " (former staff)");
+        select.replaceChildren(new Option(all ? "All staff" : "Select a staff member", ""));
+        for (const [id,name] of [...known].sort((a,b)=>a[1].localeCompare(b[1]))) select.add(new Option(name,id));
+        if (known.has(selected)) select.value = selected;
+    }
+    function refreshStaff() {
+        if (!$("attendanceStaff")) return;
+        staffOptions($("attendanceStaff"),false,$("attendanceStaff").value);
+        staffOptions($("attendanceFilter"),true,$("attendanceFilter").value);
+        render();
+    }
+    function addDate(value) {
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex;align-items:center;gap:8px";
+        const input = document.createElement("input");
+        input.type = "date"; input.required = true; input.value = value;
+        input.max = shiftDateString(); input.setAttribute("aria-label","Missed shift date");
+        const remove = document.createElement("button");
+        remove.type = "button"; remove.className = "secondary"; remove.textContent = "Remove";
+        remove.style.width = "90px";
+        remove.onclick = () => { if ($("attendanceDates").children.length > 1) {row.remove(); updateCount();} };
+        input.onchange = updateCount;
+        row.append(input,remove); $("attendanceDates").append(row); updateCount();
+    }
+    function updateCount() {
+        const inputs = [...$("attendanceDates").querySelectorAll("input")];
+        $("attendanceCount").textContent = new Set(inputs.map(i=>i.value).filter(Boolean)).size + " missed shift(s)";
+        $("attendanceDates").querySelectorAll("button").forEach(b=>b.disabled=inputs.length<=1);
+    }
+    function clearForm() {
+        editId = null; $("attendanceForm").reset(); $("attendanceDates").replaceChildren();
+        addDate(shiftDateString()); $("attendanceInclude").checked = true;
+        $("attendanceSave").textContent = "Save absence"; $("attendanceCancel").classList.add("hidden");
+        refreshStaff();
+    }
+    function setBusy(value) {
+        busy = value;
+        for (const b of $("attendanceContent").querySelectorAll("button")) b.disabled = value;
+        if (!value) { $("attendanceSave").disabled = !loaded; updateCount(); }
+    }
+    async function load() {
+        if (!allowed() || !STORAGE_ENABLED || busy) return;
+        const g = generation;
+        loaded = false; setBusy(true); status("Loading attendance records…");
+        try {
+            const snap = await col().get({source:"server"});
+            if (g !== generation || !allowed()) return;
+            records = snap.docs.map(d=>({...d.data(),id:d.id})).filter(r=>r.staffId && Array.isArray(r.missedDates));
+            loaded = true; refreshStaff(); status("Attendance records up to date.");
+        } catch (_) {
+            if (g === generation && allowed()) {
+                records = []; render(); status("Cannot access attendance records. Check your secure Firebase setup and connection.");
+            }
+        } finally { if (g === generation && allowed()) setBusy(false); }
+    }
+    function render() {
+        if (!$("attendanceFilter")) return;
+        const asOf = $("attendanceAsOf").value;
+        if (!isoDate(asOf)) return;
+        if (!loaded) {
+            $("attendanceSummary").innerHTML = '<tr><td colspan="5">Attendance records not loaded.</td></tr>';
+            $("attendancePeriod").textContent = ""; $("attendanceHistory").textContent = ""; return;
+        }
+        const selected = $("attendanceFilter").value;
+        const people = new Map(staffRecords.map(s=>[s.id,s.name]));
+        for (const r of records) if (!people.has(r.staffId)) people.set(r.staffId,r.staffName || "Former staff");
+        const summary = [...people].filter(([id])=>!selected || id===selected).map(([id,name])=>({name,...score(records.filter(r=>r.staffId===id),asOf)})).sort((a,b)=>a.name.localeCompare(b.name));
+        $("attendancePeriod").textContent = formatRecordDate(offsetDate(asOf,-363)) + " – " + formatRecordDate(asOf);
+        $("attendanceSummary").innerHTML = summary.map(s=>'<tr><td>'+esc(s.name)+'</td><td>'+s.episodes+'</td><td>'+s.days+'</td><td><strong>'+s.factor+'</strong></td><td>'+s.failures+'</td></tr>').join("") || '<tr><td colspan="5">No staff found.</td></tr>';
+        const from = offsetDate(asOf,-363);
+        const visible = records.filter(r=>(!selected||r.staffId===selected) && ($("attendanceAllHistory").checked || r.missedDates.some(d=>d>=from&&d<=asOf))).sort((a,b)=>(b.missedDates[0]||"").localeCompare(a.missedDates[0]||""));
+        $("attendanceHistory").replaceChildren();
+        if (!visible.length) $("attendanceHistory").textContent = "No absences found.";
+        for (const r of visible) {
+            const card = document.createElement("div"); card.className = "admin-box"; card.style.marginBottom = "10px";
+            card.innerHTML = '<strong>'+esc(people.get(r.staffId) || r.staffName)+'</strong> · '+esc(r.reason)+'<p class="small">'+esc(r.missedDates.map(formatRecordDate).join(", "))+'</p><p><strong>'+r.missedDates.length+' shift(s)</strong> · '+(r.returnDate?'Returned '+esc(formatRecordDate(r.returnDate)):'Ongoing / return not recorded')+'</p><p>Calling-in procedure: <strong>'+esc(r.callIn)+'</strong>'+ (r.callTime?' · '+esc(r.callTime):'')+'</p><p class="small">'+(r.includeBradford?'Included in Bradford score':'Excluded from Bradford score')+'</p>';
+            if (r.notes) { const p = document.createElement("p"); p.textContent = r.notes; p.style.overflowWrap="anywhere"; card.append(p); }
+            const edit = document.createElement("button"); edit.type="button"; edit.className="edit-button"; edit.textContent="Edit / update absence"; edit.onclick=()=>editRecord(r);
+            const del = document.createElement("button"); del.type="button"; del.className="danger"; del.textContent="Delete absence"; del.onclick=()=>deleteRecord(r);
+            card.append(edit,del); $("attendanceHistory").append(card);
+        }
+    }
+    function editRecord(r) {
+        if (busy || !loaded || !allowed()) return;
+        editId = r.id; staffOptions($("attendanceStaff"),false,r.staffId);
+        $("attendanceDates").replaceChildren(); r.missedDates.forEach(addDate);
+        $("attendanceReturn").value = r.returnDate || "";
+        $("attendanceReason").value = r.reason;
+        $("attendanceCall").value = r.callIn;
+        $("attendanceCallTime").value = r.callTime || "";
+        $("attendanceNotes").value = r.notes || "";
+        $("attendanceInclude").checked = r.includeBradford === true;
+        $("attendanceSave").textContent = "Update absence"; $("attendanceCancel").classList.remove("hidden");
+        $("attendanceForm").scrollIntoView({behavior:"smooth"});
+    }
+    async function save(e) {
+        e.preventDefault();
+        if (!allowed() || !STORAGE_ENABLED || !loaded || busy) return;
+        const staffId = $("attendanceStaff").value;
+        const existing = records.find(r=>r.id===editId);
+        const staffName = staffRecords.find(s=>s.id===staffId)?.name || (existing?.staffId===staffId?existing.staffName:"");
+        const dates = [...$("attendanceDates").querySelectorAll("input")].map(i=>i.value).sort();
+        const returnDate = $("attendanceReturn").value;
+        const reason = $("attendanceReason").value, callIn = $("attendanceCall").value;
+        if (!staffName || !dates.length || dates.some(d=>!isoDate(d)||d>shiftDateString()) || new Set(dates).size!==dates.length) return status("Choose a staff member and unique, valid missed shift dates.");
+        if (returnDate && (!isoDate(returnDate) || returnDate <= dates[dates.length-1] || returnDate > todayString())) return status("Return date must be after the last missed shift and cannot be in the future.");
+        if (!reasons.includes(reason) || !calls.includes(callIn)) return status("Select an absence reason and calling-in status.");
+        if (records.some(r=>r.id!==editId && r.staffId===staffId && r.missedDates.some(d=>dates.includes(d)))) return status("A missed shift is already recorded for this person. Edit the existing absence instead.");
+        const entry = {staffId,staffName,missedDates:dates,returnDate,reason,callIn,callTime:$("attendanceCallTime").value,notes:$("attendanceNotes").value.trim(),includeBradford:$("attendanceInclude").checked,updatedAt:firebase.firestore.FieldValue.serverTimestamp()};
+        const g = generation; setBusy(true); status("Saving…");
+        try {
+            if (editId) await col().doc(editId).set(entry);
+            else await col().add(entry);
+            if(g!==generation || !allowed()) return;
+            clearForm(); busy=false; await load(); if (g===generation && loaded) status("Absence saved.");
+        } catch (_) { if(g===generation && allowed()) status("Could not save. Please check your connection and access."); }
+        finally { if(g===generation && allowed()) setBusy(false); }
+    }
+    async function deleteRecord(r) {
+        if (!allowed() || !loaded || busy || !STORAGE_ENABLED || !confirm("Delete this absence record?")) return;
+        const g = generation; setBusy(true);
+        try { await col().doc(r.id).delete(); if(g!==generation || !allowed()) return; clearForm(); busy=false; await load(); }
+        catch (_) { if(g===generation && allowed()) status("Could not delete absence."); }
+        finally { if(g===generation && allowed()) setBusy(false); }
+    }
+    function open() {
+        if (!allowed()) return;
+        const root = $("attendanceContent");
+        if (!STORAGE_ENABLED) {
+            root.innerHTML = '<div class="admin-box"><strong>Secure attendance setup required</strong><p>Attendance storage is locked until manager-only Firebase rules have been verified. No employee absence information is currently saved.</p><p class="small">See ATTENDANCE-SETUP.md in the project. Use a private individual manager account.</p></div>';
+            return;
+        }
+        if ($("attendanceForm")) {refreshStaff(); return;}
+        root.innerHTML = '<form id="attendanceForm"><h3>Record an absence</h3><label for="attendanceStaff">Staff member</label><select id="attendanceStaff" required></select><label>Missed shift dates</label><p class="small">Add each scheduled shift missed to the same absence. Skip rest days. Edit the record if the absence continues.</p><div id="attendanceDates"></div><p class="small" id="attendanceCount"></p><button type="button" id="attendanceAddDate" class="secondary">+ Add another missed shift</button><label for="attendanceReturn">Return to work date (optional)</label><input id="attendanceReturn" type="date"><label for="attendanceReason">Reason for absence</label><select id="attendanceReason">'+reasons.map(v=>'<option>'+v+'</option>').join("")+'</select><label for="attendanceCall">Calling-in procedure followed?</label><select id="attendanceCall" required><option value="">Select one</option>'+calls.map(v=>'<option>'+v+'</option>').join("")+'</select><label for="attendanceCallTime">Time they called in (optional)</label><input id="attendanceCallTime" type="time"><label for="attendanceNotes">Brief notes (optional; avoid unnecessary medical detail)</label><textarea id="attendanceNotes" maxlength="500" rows="3" style="width:100%;box-sizing:border-box;font:inherit;padding:10px;border:1px solid #ccc;border-radius:6px;margin:5px 0 12px"></textarea><label style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input id="attendanceInclude" type="checkbox" style="width:auto;margin:0" checked>Include in Bradford Factor</label><button id="attendanceSave" class="success" type="submit" disabled>Save absence</button><button id="attendanceCancel" class="secondary hidden" type="button">Cancel edit</button></form><p id="attendanceStatus" class="small" role="status"></p><h3>Bradford Factor</h3><p class="small">Rolling 52 weeks · Score = absence episodes squared × missed shifts. Use for review, not automatic disciplinary action.</p><label for="attendanceAsOf">Report as of</label><input type="date" id="attendanceAsOf"><p id="attendancePeriod" class="small"></p><label for="attendanceFilter">Staff filter</label><select id="attendanceFilter"></select><div class="table-wrap"><table style="min-width:490px"><thead><tr><th>Staff</th><th>Episodes</th><th>Missed shifts</th><th>Bradford score</th><th>Call-in issues</th></tr></thead><tbody id="attendanceSummary"></tbody></table></div><h3>Absence history</h3><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="attendanceAllHistory" style="width:auto;margin:0">Show all historical records</label><button type="button" id="attendanceRefresh" class="secondary">Refresh records</button><div id="attendanceHistory"></div>';
+        $("attendanceAsOf").value=shiftDateString(); $("attendanceAsOf").max=todayString();
+        $("attendanceReturn").max=todayString();
+        $("attendanceForm").onsubmit=save;
+        $("attendanceAddDate").onclick=()=>{const values=[...$("attendanceDates").querySelectorAll("input")].map(i=>i.value).filter(isoDate).sort(); const next=values.length?offsetDate(values[values.length-1],1):shiftDateString(); addDate(next>shiftDateString()?"":next);};
+        $("attendanceReason").onchange=()=>$("attendanceInclude").checked=$("attendanceReason").value==="Sickness";
+        $("attendanceCancel").onclick=clearForm;
+        $("attendanceFilter").onchange=$("attendanceAsOf").onchange=$("attendanceAllHistory").onchange=render;
+        $("attendanceRefresh").onclick=load;
+        clearForm(); load();
+    }
+    return {open,reset,updateAccess,refreshStaff};
+})();
+
 // AUTHENTICATION LISTENER
 
 auth.onAuthStateChanged(user => {
     rotaPlanner.reset();
+    attendance.reset();
     syncGeneration++;
     currentUser = user;
     syncStates.clear();
@@ -4632,6 +4824,7 @@ auth.onAuthStateChanged(user => {
 
     if (user) {
         adminUnlocked = user.uid === ADMIN_UID;
+        attendance.updateAccess();
 
         loginScreen.style.display = "none";
 mainApp.style.display = "block";
@@ -4667,6 +4860,7 @@ startVanDetailsSync();
     }
 });
 function showAppTab(tabName) {
+    if (tabName === "attendance" && (!currentUser || currentUser.uid !== ADMIN_UID)) tabName = "dashboard";
     currentAppTab = tabName;
 
     const tabSections = {
@@ -4681,6 +4875,7 @@ function showAppTab(tabName) {
           
         ],
 
+attendance: ["Staff Attendance & Bradford Factor"],
 rota: ["Smart Rota Planner"],
 forecast: [
     "Shift Planner Forecast",
@@ -4744,6 +4939,7 @@ vegHistory: [
 
     updateRouteTotalsFormAccess();
     if (tabName === "rota") rotaPlanner.open();
+    if (tabName === "attendance") attendance.open();
     if (tabName === "records") {
         showPickingRecordsView("picker");
     }
